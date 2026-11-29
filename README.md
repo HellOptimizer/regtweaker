@@ -4,6 +4,7 @@ RegTweaker propose des réglages Windows simples, sauvegardés et réversibles, 
 
 - Page publique : https://helloptimizer.fr/download/regtweaker
 - Fiche détaillée : https://helloptimizer.fr/software/pack-details-3
+- Version publiée : [Release v2.1.0](https://github.com/HellOptimizer/regtweaker/releases/tag/v2.1.0), exécutable identique à celui du site (voir `VERIFIER.md`)
 
 ## Utilisation
 

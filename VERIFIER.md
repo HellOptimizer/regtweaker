@@ -1,9 +1,33 @@
 # Vérifier que RegTweaker-2.1.0.exe correspond à ces sources
 
 L'exécutable publié sur https://helloptimizer.fr/download/regtweaker est construit par `build.py` (PyInstaller).
+Le même fichier est joint à la [Release v2.1.0](https://github.com/HellOptimizer/regtweaker/releases/tag/v2.1.0).
 PyInstaller ne produit pas un exe identique octet pour octet d'une compilation à l'autre, mais il embarque le code
 compilé de chaque fichier source. `tools/verify_release.py` l'extrait de l'exe publié et le compare au code
-compilé à partir de ce dossier.
+compilé à partir des sources.
+
+## Quelles sources utiliser
+
+L'exe publié correspond à l'étiquette `v2.1.0` de ce dépôt :
+
+```
+git clone -c core.autocrlf=false https://github.com/HellOptimizer/regtweaker.git
+cd regtweaker
+git checkout v2.1.0
+```
+
+L'option `-c core.autocrlf=false` compte sous Windows : par défaut, Git y convertit les fins de ligne
+à l'extraction, et les fichiers de l'interface ne seraient plus identiques octet par octet
+à ceux de l'exe. Sous Linux et macOS, elle ne change rien.
+
+L'archive « Source code » de la Release et l'archive des sources proposée sur https://helloptimizer.fr/code-source
+contiennent les mêmes sources.
+
+La branche `main` contient le même code remis en forme (indentation, guillemets, retours à la ligne),
+sans changement de comportement. Comme la vérification compare les fichiers de l'interface octet par octet, elle ne réussit
+que sur l'étiquette `v2.1.0`. `git diff v2.1.0 main` montre les différences.
+
+## Lancer la vérification
 
 ```
 pip install "pyinstaller>=6"
