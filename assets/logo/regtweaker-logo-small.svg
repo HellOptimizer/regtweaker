@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+
+<defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#232c42"/><stop offset=".55" stop-color="#121725"/><stop offset="1" stop-color="#07090f"/>
+  </linearGradient>
+  <radialGradient id="halo" cx=".5" cy=".42" r=".55">
+    <stop offset="0" stop-color="#f3c96b" stop-opacity=".32"/><stop offset="1" stop-color="#f3c96b" stop-opacity="0"/>
+  </radialGradient>
+  <linearGradient id="gold" x1="0" y1="0" x2=".35" y2="1">
+    <stop offset="0" stop-color="#fff0c2"/><stop offset=".38" stop-color="#f2c45f"/><stop offset="1" stop-color="#b9781f"/>
+  </linearGradient>
+  <linearGradient id="goldFill" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#f2c45f" stop-opacity=".16"/><stop offset="1" stop-color="#f2c45f" stop-opacity=".02"/>
+  </linearGradient>
+  <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#ffffff" stop-opacity=".10"/><stop offset=".5" stop-color="#ffffff" stop-opacity="0"/>
+  </linearGradient>
+  <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+    <feGaussianBlur stdDeviation="18" result="b"/>
+    <feColorMatrix in="b" type="matrix" values="0 0 0 0 .95  0 0 0 0 .72  0 0 0 0 .3  0 0 0 .55 0"/>
+    <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+  </filter>
+  <filter id="knob" x="-50%" y="-50%" width="200%" height="200%">
+    <feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#000" flood-opacity=".55"/>
+  </filter>
+</defs>
+<rect x="40" y="40" width="944" height="944" rx="232" fill="url(#bg)"/>
+<rect x="40" y="40" width="944" height="944" rx="232" fill="url(#halo)"/>
+<rect x="40" y="40" width="944" height="944" rx="232" fill="url(#gloss)"/>
+<rect x="41.5" y="41.5" width="941" height="941" rx="230.5" fill="none" stroke="#ffffff" stroke-opacity=".09" stroke-width="3"/>
+<g filter="url(#glow)">
+  <path d="M512 168 L806 268 V492 C806 690 684 812 512 874 C340 812 218 690 218 492 V268 Z" fill="url(#goldFill)" stroke="url(#gold)" stroke-width="64" stroke-linejoin="round"/>
+</g>
+<line x1="352" y1="438" x2="672" y2="438" stroke="#e9e4da" stroke-opacity=".22" stroke-width="54" stroke-linecap="round"/><line x1="352" y1="438" x2="582" y2="438" stroke="url(#gold)" stroke-width="54" stroke-linecap="round"/><g filter="url(#knob)"><circle cx="582" cy="438" r="64" fill="url(#gold)"/><circle cx="582" cy="438" r="23" fill="#141a28"/></g><line x1="372" y1="628" x2="652" y2="628" stroke="#e9e4da" stroke-opacity=".22" stroke-width="54" stroke-linecap="round"/><line x1="372" y1="628" x2="462" y2="628" stroke="url(#gold)" stroke-width="54" stroke-linecap="round"/><g filter="url(#knob)"><circle cx="462" cy="628" r="64" fill="url(#gold)"/><circle cx="462" cy="628" r="23" fill="#141a28"/></g>
+</svg>

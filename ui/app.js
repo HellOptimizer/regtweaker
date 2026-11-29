@@ -1,0 +1,538 @@
+/* RegTweaker — logique de l'interface. Toutes les actions passent par window.pywebview.api (moteur Python). */
+"use strict";
+
+const $ = (s, root = document) => root.querySelector(s);
+const api = () => window.pywebview.api;
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const nb = (s) => String(s ?? "").replace(/ ([:;!?»])/g, " $1").replace(/« /g, "« ");
+const plural = (n, s = "s") => (n > 1 ? s : "");
+const icon = (id, cls = "") => `<svg class="${cls}"><use href="#${id}"/></svg>`;
+
+const S = {
+  ready: false, page: "home", admin: true, tweaks: [], byId: {}, cats: [], statuses: {}, errors: {},
+  pending: { session: 0, reboot: 0 }, dismissed: "", backup: null, restorePoint: { enabled: true },
+  startup: null, cleanupItems: [], cleanup: {}, cleanSel: new Set(), cleanScanning: true, cleanResult: null,
+  history: [], lastSeq: 0, busy: new Set(), openDetails: new Set(), openAdvanced: new Set(),
+};
+
+/* ================================================================ démarrage */
+window.addEventListener("pywebviewready", boot);
+
+async function boot() {
+  const st = await api().init();
+  document.documentElement.dataset.theme = st.theme;
+  S.admin = st.admin; S.cats = st.categories; S.tweaks = st.tweaks; S.statuses = st.statuses;
+  S.tweaks.forEach((t) => (S.byId[t.id] = t));
+  S.backup = st.backup; S.pending = st.pending; S.restorePoint = st.restorePoint; S.history = st.history || [];
+  S.lastSeq = S.history.reduce((m, e) => Math.max(m, e.seq || 0), 0);
+  S.cleanupItems = st.cleanupItems;
+  S.cleanupItems.forEach((i) => i.default && !i.locked && S.cleanSel.add(i.id));
+  document.title = `${st.app.name} ${st.app.version}`;
+  $("#brandSub").textContent = `${st.windows} · v${st.app.version}`;
+  const pill = $("#adminPill");
+  if (!S.admin) {
+    pill.classList.add("limited");
+    pill.querySelector("span").textContent = "Mode limité";
+    pill.title = "Relancer en administrateur";
+    pill.onclick = elevate;
+  }
+  $("#btnSite").onclick = () => api().open_site();
+  $("#nav").addEventListener("click", (ev) => {
+    const item = ev.target.closest("[data-page]");
+    if (item) go(item.dataset.page);
+  });
+  $("#page").addEventListener("click", onPageClick);
+  render();
+  poll();
+}
+
+function poll() {
+  api().poll().then((events) => events.forEach(onEvent)).catch(() => {}).finally(() => setTimeout(poll, 120));
+}
+
+function onEvent(e) {
+  switch (e.kind) {
+    case "ready":
+      S.ready = true;
+      setTimeout(() => $("#splash").classList.add("done"), 200);
+      render();
+      break;
+    case "statuses": S.statuses = e.statuses; render(); break;
+    case "tweak":
+      S.busy.delete("t:" + e.id);
+      if (e.status) S.statuses[e.id] = e.status;
+      if (e.error) {
+        S.errors[e.id] = e.error;
+        if (!e.quiet) toast(`${S.byId[e.id].name} : ${e.error}`, "error");
+      } else delete S.errors[e.id];
+      render();
+      break;
+    case "pending": S.pending = { session: e.session, reboot: e.reboot }; render(); break;
+    case "backup": S.backup = e; render(); break;
+    case "startup": S.startup = e.items; render(); break;
+    case "startup_item": {
+      S.busy.delete("s:" + e.item.id);
+      const index = (S.startup || []).findIndex((i) => i.id === e.item.id);
+      if (index >= 0) S.startup[index] = e.item;
+      if (e.error) toast(`${e.item.display} : ${e.error}`, "error");
+      render();
+      break;
+    }
+    case "cleanup_item": S.cleanup[e.id] = e; render(); break;
+    case "cleanup_done": S.cleanScanning = false; render(); break;
+    case "job": onJob(e); break;
+    case "result": onResult(e); break;
+    case "log":
+      if (e.seq && e.seq <= S.lastSeq) break;  // déjà reçu avec l'état initial
+      S.lastSeq = Math.max(S.lastSeq, e.seq || 0);
+      S.history.push(e);
+      if (S.history.length > 300) S.history.shift();
+      if (S.page === "backup") render();
+      break;
+    case "toast": toast(e.text, e.level === "error" ? "error" : "info"); break;
+  }
+}
+
+/* ================================================================ navigation et rendu */
+const statusOf = (t) => S.statuses[t.id] || "unknown";
+const isOn = (t) => statusOf(t) === "on";
+const locked = (t) => t.hklm && !S.admin;
+
+function go(page) {
+  S.page = page;
+  const el = $("#page");
+  el.style.animation = "none";
+  el.offsetHeight; // relance l'animation d'apparition
+  el.style.animation = "";
+  $("#content").scrollTop = 0;
+  render();
+}
+
+function render() {
+  renderNav();
+  const cat = S.cats.find((c) => c.id === S.page);
+  const body = cat ? pageCategory(cat)
+    : S.page === "startup" ? pageStartup()
+    : S.page === "cleanup" ? pageCleanup()
+    : S.page === "backup" ? pageBackup()
+    : pageHome();
+  $("#page").innerHTML = banners() + body;
+}
+
+function renderNav() {
+  const items = [["home", "Accueil", "i-home"], ["§", "Réglages"]];
+  for (const c of S.cats) items.push([c.id, c.name, c.icon, ""]);
+  items.push(["§", "Outils"], ["startup", "Applications au démarrage", "i-rocket", ""], ["cleanup", "Nettoyage", "i-broom", ""],
+             ["backup", "Sauvegarde", "i-shield", ""]);
+  $("#nav").innerHTML = items.map(([id, name, ic]) => id === "§"
+    ? `<div class="nav-section">${esc(name)}</div>`
+    : `<button class="nav-item${S.page === id ? " active" : ""}" data-page="${id}">${icon(ic)}<span class="label">${esc(name)}</span></button>`
+  ).join("");
+}
+
+function banners() {
+  let html = "";
+  if (!S.admin) {
+    html += `<div class="banner danger">${icon("i-lock")}<div class="text"><b>Mode limité</b><span>Sans droits administrateur, les réglages du système sont verrouillés.</span></div>
+      <div class="actions"><button class="btn small primary" data-action="elevate">Relancer en administrateur</button></div></div>`;
+  }
+  const key = `${S.pending.reboot}:${S.pending.session}`;
+  if (S.dismissed !== key && (S.pending.reboot || S.pending.session)) {
+    const reboot = S.pending.reboot > 0;
+    const n = reboot ? S.pending.reboot + S.pending.session : S.pending.session;
+    html += `<div class="banner warn">${icon(reboot ? "i-restart" : "i-logout")}<div class="text">
+      <b>${reboot ? "Redémarrage nécessaire" : "Reconnexion nécessaire"}</b>
+      <span>${n} modification${plural(n)} prendr${n > 1 ? "ont" : "a"} effet ${reboot ? "après le redémarrage du PC" : "à votre prochaine ouverture de session"}.</span></div>
+      <div class="actions"><button class="btn small ghost" data-action="dismiss">Plus tard</button>
+      <button class="btn small primary" data-action="${reboot ? "reboot" : "logoff"}">${reboot ? "Redémarrer" : "Se déconnecter"}</button></div></div>`;
+  }
+  return html;
+}
+
+/* ---------------------------------------------------------------- accueil */
+function pageHome() {
+  const total = S.tweaks.length;
+  const on = S.tweaks.filter(isOn).length;
+  const todo = S.tweaks.filter((t) => t.recommended && !isOn(t) && !locked(t));
+  const circumference = 2 * Math.PI * 44;
+  const offset = S.ready ? circumference * (1 - on / Math.max(1, total)) : circumference;
+  let heading, text, actions;
+  if (!S.ready) {
+    heading = "Analyse de votre PC…"; text = "RegTweaker vérifie l'état de chaque réglage."; actions = "";
+  } else if (todo.length) {
+    heading = `${todo.length} réglage${plural(todo.length)} recommandé${plural(todo.length)} à activer`;
+    text = "Moins de publicités et de sollicitations, une recherche plus rapide, des fichiers plus sûrs. Tout est sauvegardé : vous pouvez revenir en arrière à tout moment.";
+    actions = `<button class="btn primary" data-action="recommended">${icon("i-spark")}Activer les recommandations</button>
+               <button class="btn ghost" data-action="rec-list">Voir la liste</button>`;
+  } else {
+    heading = "Les réglages recommandés sont actifs";
+    text = "Parcourez les catégories pour aller plus loin, ou utilisez les outils ci-dessous.";
+    actions = `<button class="btn secondary" data-go="privacy">Parcourir les réglages</button>`;
+  }
+  const startupOn = S.startup ? S.startup.filter((i) => i.enabled).length : 0;
+  const cleanTotal = selectedCleanSize();
+  const tiles = [
+    ["startup", "i-rocket", "Démarrage", S.startup ? `${startupOn} application${plural(startupOn)} sur ${S.startup.length} au démarrage` : "Analyse…", "Gérer"],
+    ["cleanup", "i-broom", "Nettoyage", S.cleanScanning && cleanTotal === null ? "Analyse…" : `${formatSize(cleanTotal || 0)} à libérer`, "Nettoyer"],
+    ["backup", "i-shield", "Sauvegarde", S.backup ? `${S.backup.captured} valeurs d'origine conservées` : "…", "Voir"],
+  ];
+  const cats = S.cats.map((c) => {
+    const list = S.tweaks.filter((t) => t.category === c.id);
+    const n = list.filter(isOn).length;
+    return `<div class="row clickable" data-go="${c.id}"><div class="row-icon">${icon(c.icon)}</div>
+      <div class="row-main"><div class="row-title">${esc(c.name)}</div><div class="row-desc">${esc(nb(c.subtitle))}</div></div>
+      <div class="row-side"><span class="size">${S.ready ? `${n} sur ${list.length}` : ""}</span>${icon("i-chevron", "go")}</div></div>`;
+  }).join("");
+  return `<div class="page-head"><h1>Bienvenue</h1><p>${S.ready ? `${on} réglage${plural(on)} actif${plural(on)} sur ${total} sur ce PC.` : "&nbsp;"}</p></div>
+    <section class="hero${S.ready && !todo.length ? " done" : ""}">
+      <div class="ring"><svg viewBox="0 0 104 104"><circle class="track" cx="52" cy="52" r="44"/>
+        <circle class="value" cx="52" cy="52" r="44" stroke-dasharray="${circumference}" stroke-dashoffset="${offset}"/></svg>
+        <div class="num"><b>${S.ready ? on : "–"}</b><span>sur ${total}</span></div></div>
+      <div><h2>${esc(heading)}</h2><p>${esc(nb(text))}</p><div class="actions">${actions}</div></div>
+    </section>
+    <div class="tiles">${tiles.map(([page, ic, title, value, cta]) => `<button class="tile" data-go="${page}">
+      <span class="tile-icon">${icon(ic)}</span><span class="tile-title">${title}</span><span class="tile-value">${esc(value)}</span>
+      <span class="tile-go">${cta}${icon("i-chevron")}</span></button>`).join("")}</div>
+    <div class="section-title">Réglages</div><div class="group">${cats}</div>`;
+}
+
+/* ---------------------------------------------------------------- catégories de réglages */
+function pageCategory(cat) {
+  const list = S.tweaks.filter((t) => t.category === cat.id);
+  const normal = list.filter((t) => !t.advanced);
+  const advanced = list.filter((t) => t.advanced);
+  const open = S.openAdvanced.has(cat.id);
+  let html = `<div class="page-head"><h1>${esc(cat.name)}</h1><p>${esc(nb(cat.subtitle))}</p></div>
+    <div class="group">${normal.map(rowTweak).join("")}</div>`;
+  if (advanced.length) {
+    html += `<button class="adv-toggle${open ? " open" : ""}" data-adv="${cat.id}">${icon("i-chevron")}Réglages avancés (${advanced.length})
+      <small>à réserver aux utilisateurs avertis</small></button>`;
+    if (open) html += `<div class="group">${advanced.map(rowTweak).join("")}</div>`;
+  }
+  html += `<p class="hint">Chaque valeur est sauvegardée avant d'être modifiée. Désactiver un réglage rétablit la valeur d'origine.</p>`;
+  return html;
+}
+
+function rowTweak(t) {
+  const st = statusOf(t);
+  const on = st === "on";
+  const busy = S.busy.has("t:" + t.id);
+  const lock = locked(t);
+  const meta = [];
+  meta.push(`<span>${icon(t.restart ? "i-restart" : "i-check")}${esc(t.restartLabel)}</span>`);
+  if (st === "partial") meta.push(`<span class="partial">${icon("i-warning")}Partiellement appliqué</span>`);
+  if (st === "denied") meta.push(`<span class="error">${icon("i-lock")}Lecture refusée</span>`);
+  if (S.errors[t.id]) meta.push(`<span class="error">${icon("i-warning")}${esc(S.errors[t.id])}</span>`);
+  meta.push(`<button class="linkish" data-details="${t.id}">${S.openDetails.has(t.id) ? "Masquer les détails" : "Détails"}</button>`);
+  const details = S.openDetails.has(t.id)
+    ? `<div class="details">${t.note ? `<div class="note">${esc(nb(t.note))}</div>` : ""}${t.details.map((d) =>
+        `<div><code>${esc(d.key)}</code><br><code>${esc(d.name)} = ${esc(d.value)}</code></div>`).join("")}</div>`
+    : "";
+  const disabled = lock || !S.ready || st === "unknown";
+  return `<div class="item"><div class="row"><div class="row-main">
+      <div class="row-title">${esc(nb(t.name))}${t.recommended ? `<span class="pill">Recommandé</span>` : ""}</div>
+      <div class="row-desc">${esc(nb(t.description))}</div>
+      <div class="row-meta">${meta.join("")}</div></div>
+    <div class="row-side">${lock ? `<span class="lock" title="Droits administrateur requis">${icon("i-lock")}</span>` : ""}
+      <button class="switch${on ? " on" : ""}${busy ? " busy" : ""}" role="switch" aria-checked="${on}" aria-label="${esc(t.name)}"
+        data-tweak="${t.id}" ${disabled ? "disabled" : ""} title="${lock ? "Droits administrateur requis" : on ? "Désactiver" : "Activer"}"><i></i></button></div></div>
+    ${details}</div>`;
+}
+
+/* ---------------------------------------------------------------- démarrage */
+function pageStartup() {
+  let html = `<div class="page-head"><h1>Applications au démarrage</h1>
+    <p>Choisissez ce qui se lance à l'ouverture de session. Une application désactivée reste utilisable normalement.</p></div>`;
+  if (!S.startup) return html + `<div class="group"><div class="empty"><span class="spin"></span></div></div>`;
+  if (!S.startup.length) return html + `<div class="group"><div class="empty">Aucune application ne se lance au démarrage.</div></div>`;
+  const on = S.startup.filter((i) => i.enabled).length;
+  html += `<p class="hint" style="margin:0 0 12px">${on} application${plural(on)} sur ${S.startup.length} se lance${on > 1 ? "nt" : ""} au démarrage.</p>`;
+  html += `<div class="group">${S.startup.map((item) => {
+    const busy = S.busy.has("s:" + item.id);
+    const lock = item.admin && !S.admin;
+    const hue = [...item.display].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) % 360, 7);
+    const who = [item.publisher, item.scope === "machine" ? "tous les utilisateurs" : ""].filter(Boolean).join(" · ");
+    return `<div class="row"><div class="row-icon avatar" style="--h:${hue}">${esc(item.display.trim().charAt(0).toUpperCase())}</div>
+      <div class="row-main"><div class="row-title">${esc(item.display)}</div>
+        <div class="row-desc" title="${esc(item.command)}">${esc(who || "Éditeur inconnu")}</div></div>
+      <div class="row-side">${lock ? `<span class="lock" title="Droits administrateur requis">${icon("i-lock")}</span>` : ""}
+        <button class="switch${item.enabled ? " on" : ""}${busy ? " busy" : ""}" role="switch" aria-checked="${item.enabled}"
+          aria-label="${esc(item.display)}" data-startup="${esc(item.id)}" ${lock ? "disabled" : ""}><i></i></button></div></div>`;
+  }).join("")}</div>`;
+  html += `<p class="hint">C'est le même réglage que l'onglet Démarrage du Gestionnaire des tâches : les deux restent synchronisés.</p>`;
+  return html;
+}
+
+/* ---------------------------------------------------------------- nettoyage */
+function selectedCleanSize() {
+  let total = 0, known = false;
+  for (const id of S.cleanSel) {
+    const r = S.cleanup[id];
+    if (r && r.size != null) { total += r.size; known = true; }
+  }
+  return known ? total : null;
+}
+
+function pageCleanup() {
+  let html = `<div class="page-head"><h1>Nettoyage</h1><p>Libérez de l'espace en supprimant uniquement des fichiers inutiles.</p></div>`;
+  if (S.cleanResult) html += `<div class="result">${icon("i-check")}${esc(S.cleanResult)}</div>`;
+  html += `<div class="group">${S.cleanupItems.map((item) => {
+    const r = S.cleanup[item.id];
+    const selected = S.cleanSel.has(item.id);
+    const side = item.locked ? `<span class="size" title="Droits administrateur requis">${icon("i-lock")}</span>`
+      : !r ? `<span class="size"><span class="spin"></span></span>`
+      : `<span class="size">${r.size == null ? "—" : r.size === 0 ? "Vide" : esc(r.sizeText)}</span>`;
+    return `<div class="row${item.locked ? "" : " clickable"}" ${item.locked ? "" : `data-clean="${item.id}"`}>
+      <button class="check${selected && !item.locked ? " on" : ""}" ${item.locked ? "disabled" : ""} aria-label="${esc(item.name)}" tabindex="-1">${icon("i-check")}</button>
+      <div class="row-main"><div class="row-title">${esc(item.name)}</div><div class="row-desc">${esc(nb(item.description))}</div></div>
+      <div class="row-side">${side}</div></div>`;
+  }).join("")}</div>`;
+  const total = selectedCleanSize();
+  html += `<div class="clean-bar"><div><b>${total == null ? "…" : formatSize(total)}</b> <span>à libérer</span></div>
+    <div style="display:flex;gap:8px"><button class="btn ghost" data-action="rescan" ${S.cleanScanning ? "disabled" : ""}>Analyser à nouveau</button>
+    <button class="btn primary" data-action="clean" ${!S.cleanSel.size || S.cleanScanning ? "disabled" : ""}>${icon("i-broom")}Nettoyer</button></div></div>`;
+  html += `<p class="hint">Les fichiers en cours d'utilisation et les fichiers temporaires de moins de 24 heures sont conservés.</p>`;
+  return html;
+}
+
+/* ---------------------------------------------------------------- sauvegarde */
+function pageBackup() {
+  const b = S.backup;
+  const date = b && b.created_at ? new Date(b.created_at).toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" }) : "";
+  let html = `<div class="page-head"><h1>Sauvegarde</h1><p>Avant chaque modification, RegTweaker enregistre la valeur d'origine. Vous pouvez tout annuler à tout moment.</p></div>
+    <div class="status-card"><div class="big-icon">${icon("i-shield")}</div>
+      <div class="text"><b>Sauvegarde active</b><span>${b ? `${b.captured} valeurs d'origine conservées${date ? ` depuis le ${date}` : ""}` : "Préparation…"}</span></div>
+      <div class="actions"><button class="btn secondary small" data-action="export">${icon("i-download")}Exporter (.reg)</button>
+        <button class="btn ghost small" data-action="folder">${icon("i-folder")}Ouvrir le dossier</button></div></div>`;
+  html += `<div class="section-title">Sécurité</div><div class="group"><div class="row"><div class="row-main">
+      <div class="row-title">Point de restauration système</div>
+      <div class="row-desc">Créé avant la première modification de chaque session. Windows en accepte un par 24 heures.</div></div>
+    <div class="row-side"><button class="switch${S.restorePoint.enabled ? " on" : ""}" role="switch" aria-checked="${S.restorePoint.enabled}"
+      data-action="rp" ${S.admin ? "" : "disabled"}><i></i></button></div></div></div>`;
+  if (b && b.legacy) {
+    html += `<div class="section-title">Anciens réglages</div><div class="banner warn">${icon("i-warning")}<div class="text">
+      <b>${b.legacy} valeur${plural(b.legacy)} d'anciens réglages</b><span>Écrites par une version précédente de RegTweaker, ces valeurs ne correspondent plus à aucun réglage proposé.</span></div>
+      <div class="actions"><button class="btn small primary" data-action="legacy">Les annuler</button></div></div>`;
+  }
+  html += `<div class="section-title">Annuler</div><div class="group"><div class="row"><div class="row-main">
+      <div class="row-title">Annuler toutes les modifications</div>
+      <div class="row-desc">Rétablit toutes les valeurs d'origine, y compris les applications au démarrage.</div></div>
+    <div class="row-side"><button class="btn danger" data-action="undo-all">${icon("i-undo")}Tout annuler</button></div></div></div>`;
+  const entries = S.history.slice().reverse().slice(0, 150);
+  html += `<div class="section-title" style="display:flex;justify-content:space-between;align-items:center">Historique
+      <button class="btn ghost small" data-action="logs">${icon("i-folder")}Fichiers journaux</button></div>
+    <div class="group history">${entries.length ? entries.map((e) =>
+      `<div class="row"><time>${esc(e.time)}</time><span class="${esc(e.level)}">${esc(e.text)}</span></div>`).join("")
+      : `<div class="empty">Aucune action pour le moment.</div>`}</div>`;
+  return html;
+}
+
+/* ================================================================ actions */
+function onPageClick(ev) {
+  const el = ev.target.closest("[data-tweak],[data-startup],[data-clean],[data-go],[data-details],[data-adv],[data-action]");
+  if (!el || el.disabled) return;
+  if (el.dataset.tweak) return toggleTweak(el.dataset.tweak);
+  if (el.dataset.startup) return toggleStartup(el.dataset.startup);
+  if (el.dataset.clean) {
+    S.cleanSel.has(el.dataset.clean) ? S.cleanSel.delete(el.dataset.clean) : S.cleanSel.add(el.dataset.clean);
+    S.cleanResult = null;
+    return render();
+  }
+  if (el.dataset.go) return go(el.dataset.go);
+  if (el.dataset.details) {
+    const id = el.dataset.details;
+    S.openDetails.has(id) ? S.openDetails.delete(id) : S.openDetails.add(id);
+    return render();
+  }
+  if (el.dataset.adv) {
+    const id = el.dataset.adv;
+    S.openAdvanced.has(id) ? S.openAdvanced.delete(id) : S.openAdvanced.add(id);
+    return render();
+  }
+  const actions = {
+    recommended: applyRecommended, "rec-list": showRecommended, elevate, reboot: askReboot, logoff: askLogoff,
+    dismiss: () => { S.dismissed = `${S.pending.reboot}:${S.pending.session}`; render(); },
+    export: exportBackup, folder: () => api().open_folder("backup"), logs: () => api().open_folder("logs"),
+    rp: toggleRestorePoint, legacy: undoLegacy, "undo-all": undoAll, clean: runCleanup,
+    rescan: () => { S.cleanScanning = true; S.cleanup = {}; S.cleanResult = null; render(); api().scan_cleanup(); },
+  };
+  const action = actions[el.dataset.action];
+  if (action) action();
+}
+
+function toggleTweak(id) {
+  const t = S.byId[id];
+  if (!t || S.busy.has("t:" + id) || locked(t)) return;
+  S.busy.add("t:" + id);
+  delete S.errors[id];
+  render();
+  api().set_tweak(id, !isOn(t));
+}
+
+function toggleStartup(id) {
+  const item = (S.startup || []).find((i) => i.id === id);
+  if (!item || S.busy.has("s:" + id)) return;
+  S.busy.add("s:" + id);
+  render();
+  api().set_startup(id, !item.enabled);
+}
+
+function recommendedTodo() {
+  return S.tweaks.filter((t) => t.recommended && !isOn(t) && !locked(t));
+}
+
+function recommendedList() {
+  return `<ul>${recommendedTodo().map((t) => `<li>${esc(nb(t.name))}</li>`).join("")}</ul>`;
+}
+
+async function showRecommended() {
+  const choice = await modal({ icon: "i-spark", title: "Réglages recommandés",
+    body: `<p>Ces réglages conviennent à tous les PC, portables compris :</p>${recommendedList()}`,
+    actions: [["close", "Fermer", "ghost"], ["ok", "Tout activer", "primary"]] });
+  if (choice === "ok") api().apply_recommended();
+}
+
+async function applyRecommended() {
+  const todo = recommendedTodo();
+  if (!todo.length) return;
+  const later = todo.filter((t) => t.restart).length;
+  const choice = await modal({ icon: "i-spark", title: `Activer ${todo.length} réglage${plural(todo.length)} ?`,
+    body: `${recommendedList()}<p style="margin-top:12px">Les valeurs d'origine sont sauvegardées avant toute modification.
+      ${later ? `${later} réglage${plural(later)} prendr${later > 1 ? "ont" : "a"} effet après reconnexion.` : ""}</p>`,
+    actions: [["cancel", "Annuler", "ghost"], ["ok", "Activer", "primary"]] });
+  if (choice === "ok") api().apply_recommended();
+}
+
+async function askReboot() {
+  const choice = await modal({ icon: "i-restart", color: "var(--amber)", title: "Redémarrer maintenant ?",
+    body: "<p>Enregistrez votre travail : le PC redémarrera dans 10 secondes.</p>",
+    actions: [["cancel", "Annuler", "ghost"], ["ok", "Redémarrer", "primary"]] });
+  if (choice === "ok") api().reboot();
+}
+
+async function askLogoff() {
+  const choice = await modal({ icon: "i-logout", color: "var(--amber)", title: "Se déconnecter maintenant ?",
+    body: "<p>Enregistrez votre travail : toutes les applications seront fermées.</p>",
+    actions: [["cancel", "Annuler", "ghost"], ["ok", "Se déconnecter", "primary"]] });
+  if (choice === "ok") api().logoff();
+}
+
+async function undoAll() {
+  const choice = await modal({ icon: "i-undo", color: "var(--red)", title: "Annuler toutes les modifications ?",
+    body: `<p>Toutes les valeurs sauvegardées (${S.backup ? S.backup.captured : 0}) seront rétablies, y compris les applications au démarrage. Un redémarrage peut être nécessaire.</p>`,
+    actions: [["cancel", "Garder mes réglages", "ghost"], ["ok", "Tout annuler", "primary"]] });
+  if (choice === "ok") api().undo_all();
+}
+
+async function undoLegacy() {
+  const choice = await modal({ icon: "i-undo", title: "Annuler les anciens réglages ?",
+    body: "<p>Ces valeurs écrites par une version précédente de RegTweaker reviendront à leur état d'origine.</p>",
+    actions: [["cancel", "Annuler", "ghost"], ["ok", "Rétablir", "primary"]] });
+  if (choice === "ok") api().undo_legacy();
+}
+
+async function toggleRestorePoint() {
+  S.restorePoint = await api().set_restore_point(!S.restorePoint.enabled);
+  render();
+}
+
+async function runCleanup() {
+  const ids = [...S.cleanSel];
+  if (!ids.length) return;
+  if (ids.includes("recycle_bin")) {
+    const choice = await modal({ icon: "i-warning", color: "var(--amber)", title: "Vider la corbeille ?",
+      body: "<p>Les fichiers de la corbeille seront supprimés définitivement.</p>",
+      actions: [["cancel", "Annuler", "ghost"], ["ok", "Nettoyer", "primary"]] });
+    if (choice !== "ok") return;
+  }
+  S.cleanResult = null;
+  api().clean(ids);
+}
+
+async function exportBackup() {
+  const res = await api().export_backup();
+  if (res.ok) toast(`Sauvegarde exportée (${res.count} valeurs). Double-cliquez sur le fichier pour tout restaurer, même sans RegTweaker.`);
+  else if (!res.cancelled) toast(res.error, "error");
+}
+
+async function elevate() {
+  const res = await api().relaunch_admin();
+  if (!res.ok) toast(res.error, "error");
+}
+
+/* ================================================================ opérations longues, résultats */
+function onJob(e) {
+  const overlay = $("#overlay");
+  if (e.state === "start" || e.state === "label") {
+    overlay.classList.remove("hidden");
+    $("#overlayLabel").textContent = e.label;
+    $("#overlayDetail").textContent = e.detail || "";
+    if (e.state === "start") { $("#overlayBar").style.width = "0"; $("#overlayStep").textContent = ""; }
+  } else if (e.state === "progress") {
+    $("#overlayBar").style.width = Math.round((100 * e.value) / Math.max(1, e.total)) + "%";
+    $("#overlayStep").textContent = e.text || "";
+  } else if (e.state === "end") {
+    overlay.classList.add("hidden");
+  }
+}
+
+function onResult(e) {
+  if (e.action === "recommended") {
+    if (e.ok) toast(`${e.ok} réglage${plural(e.ok)} activé${plural(e.ok)}.`);
+    if (e.failed) toast(`${e.failed} réglage${plural(e.failed)} n'${e.failed > 1 ? "ont" : "a"} pas pu être activé${plural(e.failed)} : voir Sauvegarde › Historique.`, "error");
+  } else if (e.action === "undo_all") {
+    toast(`Modifications annulées : ${e.ok} valeur${plural(e.ok)} rétablie${plural(e.ok)}.`);
+    if (e.failed) toast(`${e.failed} valeur${plural(e.failed)} n'${e.failed > 1 ? "ont" : "a"} pas pu être rétablie${plural(e.failed)}.`, "error");
+  } else if (e.action === "undo_legacy") {
+    toast(`${e.ok} ancienne${plural(e.ok)} valeur${plural(e.ok)} rétablie${plural(e.ok)}.`);
+  } else if (e.action === "cleanup") {
+    S.cleanResult = `${e.freedText} libérés` + (e.skipped ? ` (${e.skipped} fichier${plural(e.skipped)} en cours d'utilisation conservé${plural(e.skipped)})` : "");
+    S.cleanScanning = true;
+    S.cleanup = {};
+    toast(S.cleanResult);
+  }
+  render();
+}
+
+function formatSize(bytes) {
+  if (bytes == null) return "…";
+  const units = ["octets", "Ko", "Mo", "Go", "To"];
+  let size = bytes, unit = 0;
+  while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit++; }
+  return unit === 0 ? `${size} octets` : `${size.toFixed(1).replace(".", ",")} ${units[unit]}`;
+}
+
+/* ================================================================ fenêtres et notifications */
+function modal({ icon: ic = "i-info", color, title, body, actions }) {
+  return new Promise((resolve) => {
+    const wrap = $("#modal");
+    $("#modalIcon").innerHTML = icon(ic);
+    $("#modalIcon").style.setProperty("--c", color || "var(--accent-text)");
+    $("#modalTitle").textContent = nb(title);
+    $("#modalBody").innerHTML = body;
+    $("#modalActions").innerHTML = actions.map(([id, label, kind]) => `<button class="btn ${kind}" data-id="${id}">${esc(label)}</button>`).join("");
+    wrap.classList.remove("hidden");
+    const close = (id) => {
+      wrap.classList.add("hidden");
+      document.removeEventListener("keydown", onKey);
+      resolve(id);
+    };
+    const onKey = (ev) => {
+      if (ev.key === "Escape") close("cancel");
+      if (ev.key === "Enter") close(actions[actions.length - 1][0]);
+    };
+    document.addEventListener("keydown", onKey);
+    $("#modalActions").querySelectorAll("button").forEach((b) => (b.onclick = () => close(b.dataset.id)));
+    wrap.onclick = (ev) => { if (ev.target === wrap) close("cancel"); };
+    $("#modalActions button:last-child").focus();
+  });
+}
+
+function toast(text, kind = "ok") {
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.style.setProperty("--c", kind === "error" ? "var(--red)" : kind === "info" ? "var(--blue)" : "var(--green)");
+  el.innerHTML = `${icon(kind === "error" ? "i-warning" : "i-check")}<div>${esc(nb(text))}</div>`;
+  $("#toasts").appendChild(el);
+  setTimeout(() => { el.classList.add("out"); setTimeout(() => el.remove(), 320); }, kind === "error" ? 6500 : 4000);
+}

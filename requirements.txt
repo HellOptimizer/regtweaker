@@ -1,0 +1,9 @@
+# Exécution (Python 3.9+ sous Windows 10/11) : interface HTML affichée dans une fenêtre native WebView2
+pywebview>=5.0
+
+# Construction de l'exécutable (python build.py)
+pyinstaller>=6.0
+pillow>=10.0        # génération de l'icône .ico
+
+# Régénération du logo (python tools/make_logo.py), facultatif : le logo est déjà dans assets/
+playwright>=1.40    # puis : playwright install chromium

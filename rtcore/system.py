@@ -1,0 +1,213 @@
+# -*- coding: utf-8 -*-
+"""Fonctions système : droits, version de Windows, thème, point de restauration, session,
+et application immédiate de certains réglages (SystemParametersInfo) sans reconnexion."""
+from __future__ import annotations
+
+import ctypes
+import os
+import subprocess
+import sys
+from ctypes import wintypes
+
+from .registry import read_data
+
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+# ---------------------------------------------------------------- droits et relance
+def is_admin() -> bool:
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def relaunch_as_admin(extra_args=()) -> bool:
+    """Relance le programme avec élévation UAC. Retourne True si la relance a démarré."""
+    args = [a for a in sys.argv[1:] if a not in extra_args] + list(extra_args)
+    if getattr(sys, "frozen", False):
+        executable, params = sys.executable, subprocess.list2cmdline(args)
+    else:
+        pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        executable = pythonw if os.path.exists(pythonw) else sys.executable
+        params = subprocess.list2cmdline([os.path.abspath(sys.argv[0])] + args)
+    try:
+        return ctypes.windll.shell32.ShellExecuteW(None, "runas", executable, params, None, 1) > 32
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------- informations
+def windows_build() -> int:
+    try:
+        return int(sys.getwindowsversion().build)
+    except Exception:
+        return 0
+
+
+def windows_label(build: int) -> str:
+    return "Windows 11" if build >= 22000 else "Windows 10"
+
+
+def total_ram_kb() -> int:
+    class MEMORYSTATUSEX(ctypes.Structure):
+        _fields_ = [
+            ("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+            ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+        ]
+    status = MEMORYSTATUSEX()
+    status.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        return 0
+    return status.ullTotalPhys // 1024
+
+
+def light_theme() -> bool:
+    """Thème des applications choisi dans Windows (Paramètres › Personnalisation › Couleurs)."""
+    value = read_data(r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                      "AppsUseLightTheme", 1)
+    try:
+        return bool(int(value))
+    except (TypeError, ValueError):
+        return True
+
+
+def format_size(size) -> str:
+    if size is None:
+        return "?"
+    size = float(size)
+    for unit in ("octets", "Ko", "Mo", "Go", "To"):
+        if size < 1024 or unit == "To":
+            if unit == "octets":
+                return f"{int(size)} octets"
+            return f"{size:.1f} {unit}".replace(".", ",")
+        size /= 1024
+    return "?"
+
+
+# ---------------------------------------------------------------- point de restauration, session
+def create_restore_point(description: str):
+    script = (
+        f"Checkpoint-Computer -Description '{description}' "
+        "-RestorePointType MODIFY_SETTINGS -ErrorAction Stop -WarningAction Continue 3>&1"
+    )
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        capture_output=True, text=True, encoding="oem", errors="replace", timeout=600, creationflags=NO_WINDOW,
+    )
+    output = " ".join(f"{result.stdout} {result.stderr}".split())
+    return result.returncode == 0, output
+
+
+def logoff():
+    subprocess.Popen(["shutdown", "/l"], creationflags=NO_WINDOW)
+
+
+def reboot(delay: int = 10):
+    subprocess.Popen(["shutdown", "/r", "/t", str(delay), "/c", "RegTweaker : redémarrage pour finaliser les réglages."],
+                     creationflags=NO_WINDOW)
+
+
+# ---------------------------------------------------------------- application immédiate
+SPIF_SENDCHANGE = 0x02
+SPI_GETFILTERKEYS, SPI_SETFILTERKEYS = 0x0032, 0x0033
+SPI_GETTOGGLEKEYS, SPI_SETTOGGLEKEYS = 0x0034, 0x0035
+SPI_GETSTICKYKEYS, SPI_SETSTICKYKEYS = 0x003A, 0x003B
+SPI_GETMOUSE, SPI_SETMOUSE = 0x0003, 0x0004
+SPI_GETANIMATION, SPI_SETANIMATION = 0x0048, 0x0049
+SPI_GETMOUSEHOVERTIME, SPI_SETMOUSEHOVERTIME = 0x0066, 0x0067
+SPI_GETMENUSHOWDELAY, SPI_SETMENUSHOWDELAY = 0x006A, 0x006B
+
+
+class STICKYKEYS(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("dwFlags", wintypes.DWORD)]
+
+
+class TOGGLEKEYS(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("dwFlags", wintypes.DWORD)]
+
+
+class FILTERKEYS(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("dwFlags", wintypes.DWORD), ("iWaitMSec", wintypes.DWORD),
+                ("iDelayMSec", wintypes.DWORD), ("iRepeatMSec", wintypes.DWORD), ("iBounceMSec", wintypes.DWORD)]
+
+
+class ANIMATIONINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("iMinAnimate", ctypes.c_int)]
+
+
+ACCESSIBILITY = {"sticky": (SPI_GETSTICKYKEYS, SPI_SETSTICKYKEYS, STICKYKEYS),
+                 "filter": (SPI_GETFILTERKEYS, SPI_SETFILTERKEYS, FILTERKEYS),
+                 "toggle": (SPI_GETTOGGLEKEYS, SPI_SETTOGGLEKEYS, TOGGLEKEYS)}
+
+
+def _spi(action, uiparam, pvparam, winini=SPIF_SENDCHANGE) -> bool:
+    return bool(ctypes.windll.user32.SystemParametersInfoW(action, uiparam, pvparam, winini))
+
+
+def get_uint(action) -> int:
+    value = wintypes.UINT()
+    _spi(action, 0, ctypes.byref(value), 0)
+    return value.value
+
+
+def set_menu_delay(ms) -> bool:
+    return _spi(SPI_SETMENUSHOWDELAY, int(ms), None)
+
+
+def set_hover_time(ms) -> bool:
+    return _spi(SPI_SETMOUSEHOVERTIME, int(ms), None)
+
+
+def get_mouse():
+    values = (ctypes.c_int * 3)()
+    _spi(SPI_GETMOUSE, 0, values, 0)
+    return list(values)
+
+
+def set_mouse(threshold1, threshold2, acceleration) -> bool:
+    values = (ctypes.c_int * 3)(int(threshold1), int(threshold2), int(acceleration))
+    return _spi(SPI_SETMOUSE, 0, values)
+
+
+def get_accessibility_flags(kind) -> int:
+    getter, _, struct = ACCESSIBILITY[kind]
+    data = struct()
+    data.cbSize = ctypes.sizeof(struct)
+    _spi(getter, data.cbSize, ctypes.byref(data), 0)
+    return int(data.dwFlags)
+
+
+def set_accessibility_flags(kind, flags) -> bool:
+    getter, setter, struct = ACCESSIBILITY[kind]
+    data = struct()
+    data.cbSize = ctypes.sizeof(struct)
+    if not _spi(getter, data.cbSize, ctypes.byref(data), 0):
+        return False
+    data.dwFlags = int(flags)
+    return _spi(setter, data.cbSize, ctypes.byref(data))
+
+
+def get_min_animate() -> bool:
+    info = ANIMATIONINFO(ctypes.sizeof(ANIMATIONINFO), 0)
+    _spi(SPI_GETANIMATION, info.cbSize, ctypes.byref(info), 0)
+    return bool(info.iMinAnimate)
+
+
+def set_min_animate(enabled) -> bool:
+    info = ANIMATIONINFO(ctypes.sizeof(ANIMATIONINFO), 1 if enabled else 0)
+    return _spi(SPI_SETANIMATION, info.cbSize, ctypes.byref(info))
+
+
+def broadcast_setting_change(area: str) -> None:
+    result = ctypes.c_size_t()
+    ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, area, 0x0002, 1000, ctypes.byref(result))
+
+
+def refresh_explorer() -> None:
+    """Demande à l'Explorateur de relire ses options d'affichage (extensions, fichiers cachés…)."""
+    ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)  # SHCNE_ASSOCCHANGED
+    broadcast_setting_change("ShellState")
