@@ -20,8 +20,18 @@ TYPE_BY_NAME = {
     "REG_QWORD": winreg.REG_QWORD,
 }
 NAME_BY_TYPE = {code: name for name, code in TYPE_BY_NAME.items()}
-HIVE_ALIASES = {"HKLM": "HKEY_LOCAL_MACHINE", "HKCU": "HKEY_CURRENT_USER", "HKU": "HKEY_USERS", "HKCR": "HKEY_CLASSES_ROOT"}
-SHORT_HIVES = {"HKEY_LOCAL_MACHINE": "HKLM", "HKEY_CURRENT_USER": "HKCU", "HKEY_USERS": "HKU", "HKEY_CLASSES_ROOT": "HKCR"}
+HIVE_ALIASES = {
+    "HKLM": "HKEY_LOCAL_MACHINE",
+    "HKCU": "HKEY_CURRENT_USER",
+    "HKU": "HKEY_USERS",
+    "HKCR": "HKEY_CLASSES_ROOT",
+}
+SHORT_HIVES = {
+    "HKEY_LOCAL_MACHINE": "HKLM",
+    "HKEY_CURRENT_USER": "HKCU",
+    "HKEY_USERS": "HKU",
+    "HKEY_CLASSES_ROOT": "HKCR",
+}
 WOW64 = winreg.KEY_WOW64_64KEY
 SEP = "\\"
 
@@ -68,8 +78,13 @@ def type_name_of(code: int) -> str:
 
 
 def is_bytes_type(type_name) -> bool:
-    return type_code(type_name) not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ, winreg.REG_DWORD,
-                                        winreg.REG_QWORD, winreg.REG_MULTI_SZ)
+    return type_code(type_name) not in (
+        winreg.REG_SZ,
+        winreg.REG_EXPAND_SZ,
+        winreg.REG_DWORD,
+        winreg.REG_QWORD,
+        winreg.REG_MULTI_SZ,
+    )
 
 
 def data_to_json(type_name, data):

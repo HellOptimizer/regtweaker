@@ -52,12 +52,17 @@ def windows_label(build: int) -> str:
 def total_ram_kb() -> int:
     class MEMORYSTATUSEX(ctypes.Structure):
         _fields_ = [
-            ("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
-            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
-            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
-            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+            ("dwLength", ctypes.c_ulong),
+            ("dwMemoryLoad", ctypes.c_ulong),
+            ("ullTotalPhys", ctypes.c_ulonglong),
+            ("ullAvailPhys", ctypes.c_ulonglong),
+            ("ullTotalPageFile", ctypes.c_ulonglong),
+            ("ullAvailPageFile", ctypes.c_ulonglong),
+            ("ullTotalVirtual", ctypes.c_ulonglong),
+            ("ullAvailVirtual", ctypes.c_ulonglong),
             ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
         ]
+
     status = MEMORYSTATUSEX()
     status.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
@@ -67,8 +72,9 @@ def total_ram_kb() -> int:
 
 def light_theme() -> bool:
     """Thème des applications choisi dans Windows (Paramètres › Personnalisation › Couleurs)."""
-    value = read_data(r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
-                      "AppsUseLightTheme", 1)
+    value = read_data(
+        r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1
+    )
     try:
         return bool(int(value))
     except (TypeError, ValueError):
@@ -96,7 +102,12 @@ def create_restore_point(description: str):
     )
     result = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-        capture_output=True, text=True, encoding="oem", errors="replace", timeout=600, creationflags=NO_WINDOW,
+        capture_output=True,
+        text=True,
+        encoding="oem",
+        errors="replace",
+        timeout=600,
+        creationflags=NO_WINDOW,
     )
     output = " ".join(f"{result.stdout} {result.stderr}".split())
     return result.returncode == 0, output
@@ -107,8 +118,10 @@ def logoff():
 
 
 def reboot(delay: int = 10):
-    subprocess.Popen(["shutdown", "/r", "/t", str(delay), "/c", "RegTweaker : redémarrage pour finaliser les réglages."],
-                     creationflags=NO_WINDOW)
+    subprocess.Popen(
+        ["shutdown", "/r", "/t", str(delay), "/c", "RegTweaker : redémarrage pour finaliser les réglages."],
+        creationflags=NO_WINDOW,
+    )
 
 
 # ---------------------------------------------------------------- application immédiate
@@ -131,17 +144,25 @@ class TOGGLEKEYS(ctypes.Structure):
 
 
 class FILTERKEYS(ctypes.Structure):
-    _fields_ = [("cbSize", wintypes.UINT), ("dwFlags", wintypes.DWORD), ("iWaitMSec", wintypes.DWORD),
-                ("iDelayMSec", wintypes.DWORD), ("iRepeatMSec", wintypes.DWORD), ("iBounceMSec", wintypes.DWORD)]
+    _fields_ = [
+        ("cbSize", wintypes.UINT),
+        ("dwFlags", wintypes.DWORD),
+        ("iWaitMSec", wintypes.DWORD),
+        ("iDelayMSec", wintypes.DWORD),
+        ("iRepeatMSec", wintypes.DWORD),
+        ("iBounceMSec", wintypes.DWORD),
+    ]
 
 
 class ANIMATIONINFO(ctypes.Structure):
     _fields_ = [("cbSize", wintypes.UINT), ("iMinAnimate", ctypes.c_int)]
 
 
-ACCESSIBILITY = {"sticky": (SPI_GETSTICKYKEYS, SPI_SETSTICKYKEYS, STICKYKEYS),
-                 "filter": (SPI_GETFILTERKEYS, SPI_SETFILTERKEYS, FILTERKEYS),
-                 "toggle": (SPI_GETTOGGLEKEYS, SPI_SETTOGGLEKEYS, TOGGLEKEYS)}
+ACCESSIBILITY = {
+    "sticky": (SPI_GETSTICKYKEYS, SPI_SETSTICKYKEYS, STICKYKEYS),
+    "filter": (SPI_GETFILTERKEYS, SPI_SETFILTERKEYS, FILTERKEYS),
+    "toggle": (SPI_GETTOGGLEKEYS, SPI_SETTOGGLEKEYS, TOGGLEKEYS),
+}
 
 
 def _spi(action, uiparam, pvparam, winini=SPIF_SENDCHANGE) -> bool:

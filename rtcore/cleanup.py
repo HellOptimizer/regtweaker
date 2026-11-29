@@ -18,19 +18,41 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 DAY = 86400
 
 ITEMS = [
-    {"id": "user_temp", "name": "Fichiers temporaires",
-     "description": "Fichiers laissés par les applications et les installations (plus de 24 heures).",
-     "default": True, "admin": False},
-    {"id": "windows_temp", "name": "Fichiers temporaires de Windows",
-     "description": "Fichiers temporaires du système (plus de 24 heures).", "default": True, "admin": True},
-    {"id": "error_reports", "name": "Rapports d'erreurs",
-     "description": "Rapports de plantage déjà traités ou en attente d'envoi à Microsoft.",
-     "default": True, "admin": True},
-    {"id": "delivery_cache", "name": "Cache des mises à jour",
-     "description": "Copies de mises à jour gardées pour être partagées ; Windows les retélécharge si besoin.",
-     "default": True, "admin": True},
-    {"id": "recycle_bin", "name": "Corbeille",
-     "description": "Supprime définitivement les fichiers de la corbeille.", "default": False, "admin": False},
+    {
+        "id": "user_temp",
+        "name": "Fichiers temporaires",
+        "description": "Fichiers laissés par les applications et les installations (plus de 24 heures).",
+        "default": True,
+        "admin": False,
+    },
+    {
+        "id": "windows_temp",
+        "name": "Fichiers temporaires de Windows",
+        "description": "Fichiers temporaires du système (plus de 24 heures).",
+        "default": True,
+        "admin": True,
+    },
+    {
+        "id": "error_reports",
+        "name": "Rapports d'erreurs",
+        "description": "Rapports de plantage déjà traités ou en attente d'envoi à Microsoft.",
+        "default": True,
+        "admin": True,
+    },
+    {
+        "id": "delivery_cache",
+        "name": "Cache des mises à jour",
+        "description": "Copies de mises à jour gardées pour être partagées ; Windows les retélécharge si besoin.",
+        "default": True,
+        "admin": True,
+    },
+    {
+        "id": "recycle_bin",
+        "name": "Corbeille",
+        "description": "Supprime définitivement les fichiers de la corbeille.",
+        "default": False,
+        "admin": False,
+    },
 ]
 
 
@@ -53,8 +75,15 @@ def _roots(item_id):
             roots += [os.path.join(local, r"Microsoft\Windows\WER", d) for d in ("ReportArchive", "ReportQueue")]
         return [(r, 0) for r in roots]
     if item_id == "delivery_cache":
-        return [(os.path.join(windir, r"ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows"
-                                      r"\DeliveryOptimization\Cache"), 0)]
+        return [
+            (
+                os.path.join(
+                    windir,
+                    r"ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows" r"\DeliveryOptimization\Cache",
+                ),
+                0,
+            )
+        ]
     return []
 
 
@@ -67,8 +96,11 @@ def _safe_root(path: str) -> bool:
     if norm == os.path.normcase(drive_root) or len(norm) < 10:
         return False
     tail = os.path.basename(norm.rstrip(os.sep))
-    return (tail in ("temp", "tmp") or os.sep + "wer" + os.sep in norm
-            or norm.endswith(os.path.normcase(r"DeliveryOptimization\Cache")))
+    return (
+        tail in ("temp", "tmp")
+        or os.sep + "wer" + os.sep in norm
+        or norm.endswith(os.path.normcase(r"DeliveryOptimization\Cache"))
+    )
 
 
 def _is_reparse(entry) -> bool:
@@ -110,7 +142,7 @@ def _walk(root, min_age, deadline=None):
 
 # ---------------------------------------------------------------- corbeille
 class SHQUERYRBINFO(ctypes.Structure):
-    _pack_ = 8 if sys.maxsize > 2 ** 32 else 1
+    _pack_ = 8 if sys.maxsize > 2**32 else 1
     _fields_ = [("cbSize", wintypes.DWORD), ("i64Size", ctypes.c_longlong), ("i64NumItems", ctypes.c_longlong)]
 
 
@@ -142,14 +174,25 @@ def clean(item_id):
     """Supprime et retourne (octets libérés, fichiers ignorés)."""
     if item_id == "recycle_bin":
         before = _recycle_bin_size() or 0
-        ctypes.windll.shell32.SHEmptyRecycleBinW(None, None, 0x1 | 0x2 | 0x4)  # sans confirmation, ni progression, ni son
+        ctypes.windll.shell32.SHEmptyRecycleBinW(
+            None, None, 0x1 | 0x2 | 0x4
+        )  # sans confirmation, ni progression, ni son
         after = _recycle_bin_size() or 0
         return max(0, before - after), 0
     if item_id == "delivery_cache":
         before = scan(item_id) or 0
-        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                        "Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue"],
-                       capture_output=True, timeout=180, creationflags=NO_WINDOW)
+        subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Delete-DeliveryOptimizationCache -Force -ErrorAction SilentlyContinue",
+            ],
+            capture_output=True,
+            timeout=180,
+            creationflags=NO_WINDOW,
+        )
         after = scan(item_id) or 0
         if after >= before and before:
             freed, skipped = _delete_files(item_id)  # repli si la commande n'existe pas (anciennes versions)

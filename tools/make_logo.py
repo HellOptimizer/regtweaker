@@ -59,11 +59,14 @@ def slider(y, x1, x2, pos, track, knob_r):
 
 def logo_svg(small=False) -> str:
     if small:  # 16–32 px : traits plus épais, deux curseurs seulement
-        sliders = slider(438, 352, 672, .72, 54, 64) + slider(628, 372, 652, .32, 54, 64)
+        sliders = slider(438, 352, 672, 0.72, 54, 64) + slider(628, 372, 652, 0.32, 54, 64)
         stroke = 64
     else:
-        sliders = (slider(408, 340, 684, .70, 30, 46) + slider(532, 350, 674, .30, 30, 46)
-                   + slider(656, 382, 642, .58, 30, 46))
+        sliders = (
+            slider(408, 340, 684, 0.70, 30, 46)
+            + slider(532, 350, 674, 0.30, 30, 46)
+            + slider(656, 382, 642, 0.58, 30, 46)
+        )
         stroke = 40
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
 {DEFS}
@@ -80,10 +83,13 @@ def logo_svg(small=False) -> str:
 
 def render(page, svg: str, size: int) -> Image.Image:
     page.set_viewport_size({"width": size, "height": size})
-    page.set_content(f'<html><body style="margin:0;background:transparent">'
-                     f'{svg.replace("width=\"1024\" height=\"1024\"", f"width=\"{size}\" height=\"{size}\"")}</body></html>')
-    return Image.open(io.BytesIO(page.screenshot(omit_background=True,
-                                                 clip={"x": 0, "y": 0, "width": size, "height": size}))).convert("RGBA")
+    page.set_content(
+        f'<html><body style="margin:0;background:transparent">'
+        f'{svg.replace("width=\"1024\" height=\"1024\"", f"width=\"{size}\" height=\"{size}\"")}</body></html>'
+    )
+    return Image.open(
+        io.BytesIO(page.screenshot(omit_background=True, clip={"x": 0, "y": 0, "width": size, "height": size}))
+    ).convert("RGBA")
 
 
 def main():
@@ -104,7 +110,8 @@ def main():
     frames[-1].save(ASSETS / "regtweaker.ico", sizes=[(s, s) for s in sizes], append_images=frames[:-1])
     # Planche de contrôle (fond clair + fond sombre, toutes tailles)
     sheet = Image.new("RGBA", (1100, 420), (236, 233, 226, 255))
-    dark = Image.new("RGBA", (1100, 210), (13, 16, 22, 255)); sheet.paste(dark, (0, 210))
+    dark = Image.new("RGBA", (1100, 210), (13, 16, 22, 255))
+    sheet.paste(dark, (0, 210))
     x = 20
     for s in (256, 128, 64, 48, 32, 24, 16):
         icon = frames[sizes.index(s)]

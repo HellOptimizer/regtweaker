@@ -23,6 +23,7 @@ HKCU, HKLM = "HKEY_CURRENT_USER", "HKEY_LOCAL_MACHINE"
 @dataclass(frozen=True)
 class ApprovedRef:
     """Valeur StartupApproved d'une application (sauvegardée comme les réglages)."""
+
     key: str
     name: str
     type: str = "REG_BINARY"
@@ -40,8 +41,12 @@ def _sources():
         ("machine", "run", HKLM + r"\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "Run"),
         ("machine", "run", HKLM + r"\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", "Run32"),
         ("user", "folder", os.path.join(appdata, r"Microsoft\Windows\Start Menu\Programs\Startup"), "StartupFolder"),
-        ("machine", "folder", os.path.join(programdata, r"Microsoft\Windows\Start Menu\Programs\StartUp"),
-         "StartupFolder"),
+        (
+            "machine",
+            "folder",
+            os.path.join(programdata, r"Microsoft\Windows\Start Menu\Programs\StartUp"),
+            "StartupFolder",
+        ),
     ]
 
 
@@ -125,8 +130,11 @@ def list_items():
             entries = [(name, str(data)) for name, data, code in enum_values(location) if name and code in (1, 2)]
         else:
             try:
-                entries = [(f, os.path.join(location, f)) for f in os.listdir(location)
-                           if f.lower() != "desktop.ini" and os.path.isfile(os.path.join(location, f))]
+                entries = [
+                    (f, os.path.join(location, f))
+                    for f in os.listdir(location)
+                    if f.lower() != "desktop.ini" and os.path.isfile(os.path.join(location, f))
+                ]
             except OSError:
                 entries = []
         for name, command in entries:
@@ -135,17 +143,19 @@ def list_items():
             display = info.get("description") or _clean_name(name)
             if len(display) > 60 or display.lower() in ("", "application"):
                 display = _clean_name(name)
-            items.append({
-                "id": f"{subkey}|{scope}|{name}",
-                "name": name,
-                "display": display,
-                "publisher": info.get("company", ""),
-                "command": command,
-                "scope": scope,
-                "admin": scope == "machine",
-                "approved_key": approved_key,
-                "approved_name": name,
-                "enabled": is_enabled(approved_key, name),
-            })
+            items.append(
+                {
+                    "id": f"{subkey}|{scope}|{name}",
+                    "name": name,
+                    "display": display,
+                    "publisher": info.get("company", ""),
+                    "command": command,
+                    "scope": scope,
+                    "admin": scope == "machine",
+                    "approved_key": approved_key,
+                    "approved_name": name,
+                    "enabled": is_enabled(approved_key, name),
+                }
+            )
     items.sort(key=lambda i: i["display"].lower())
     return items

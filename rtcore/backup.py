@@ -16,12 +16,28 @@ from datetime import datetime
 import winreg
 
 from . import APP_NAME, APP_VERSION
-from .registry import (data_from_json, data_to_json, delete_value, describe_os_error, nearest_existing_ancestor,
-                       normalize_key, prune_empty_keys, read_value, type_code, write_value)
+from .registry import (
+    data_from_json,
+    data_to_json,
+    delete_value,
+    describe_os_error,
+    nearest_existing_ancestor,
+    normalize_key,
+    prune_empty_keys,
+    read_value,
+    type_code,
+    write_value,
+)
 
 V1_NOT_FOUND_MARKERS = (
-    "unable to find", "cannot find", "non trouve", "n'a pas trouv", "pas trouve la cle",
-    "cle ou la valeur de registre", "introuvable", "impossible de trouver",
+    "unable to find",
+    "cannot find",
+    "non trouve",
+    "n'a pas trouv",
+    "pas trouve la cle",
+    "cle ou la valeur de registre",
+    "introuvable",
+    "impossible de trouver",
 )
 
 
@@ -50,16 +66,26 @@ class BackupStore:
 
     def new(self):
         now = datetime.now().isoformat(timespec="seconds")
-        self.data = {"version": self.VERSION, "app": f"{APP_NAME} {APP_VERSION}", "created_at": now,
-                     "updated_at": now, "username": self.username, "computer": os.getenv("COMPUTERNAME", ""),
-                     "entries": []}
+        self.data = {
+            "version": self.VERSION,
+            "app": f"{APP_NAME} {APP_VERSION}",
+            "created_at": now,
+            "updated_at": now,
+            "username": self.username,
+            "computer": os.getenv("COMPUTERNAME", ""),
+            "entries": [],
+        }
         self.index = {}
 
     def stats(self):
         total = len(self.entries)
         captured = sum(1 for e in self.entries if e.get("captured"))
-        return {"total": total, "captured": captured, "blocked": total - captured,
-                "created_at": (self.data or {}).get("created_at", "")}
+        return {
+            "total": total,
+            "captured": captured,
+            "blocked": total - captured,
+            "created_at": (self.data or {}).get("created_at", ""),
+        }
 
     # ---------------------------------------------------------------- fichier
     def load(self) -> bool:
@@ -154,8 +180,12 @@ class BackupStore:
                     continue
                 snapshot = self.capture(change.key, change.name)
                 if entry is None:
-                    entry = {"key": normalize_key(change.key), "value_name": change.name, "group": group,
-                             "source": (sources or {}).get(ident, "")}
+                    entry = {
+                        "key": normalize_key(change.key),
+                        "value_name": change.name,
+                        "group": group,
+                        "source": (sources or {}).get(ident, ""),
+                    }
                     self.data["entries"].append(entry)
                     self.index[ident] = entry
                 for stale in ("type", "data", "error", "ancestor"):
@@ -176,8 +206,11 @@ class BackupStore:
 
     def legacy_entries(self, catalog_idents):
         """Valeurs écrites par d'anciens réglages qui ne figurent plus au catalogue."""
-        return [e for e in self.entries if e.get("group", "tweak") == "tweak"
-                and self.ident_of(e["key"], e["value_name"]) not in catalog_idents]
+        return [
+            e
+            for e in self.entries
+            if e.get("group", "tweak") == "tweak" and self.ident_of(e["key"], e["value_name"]) not in catalog_idents
+        ]
 
     # ---------------------------------------------------------------- restauration
     @staticmethod
@@ -192,8 +225,9 @@ class BackupStore:
             return None, "non sauvegardée"
         try:
             if entry.get("exists"):
-                write_value(entry["key"], entry["value_name"], entry["type"],
-                            data_from_json(entry["type"], entry.get("data")))
+                write_value(
+                    entry["key"], entry["value_name"], entry["type"], data_from_json(entry["type"], entry.get("data"))
+                )
             else:
                 delete_value(entry["key"], entry["value_name"])
                 if entry.get("ancestor"):
@@ -206,9 +240,13 @@ class BackupStore:
     def export_reg(self, path, entries=None):
         """Fichier .reg rejouable dans l'Éditeur du Registre, indépendant de l'application."""
         entries = [e for e in (entries if entries is not None else self.entries) if e.get("captured")]
-        lines = ["Windows Registry Editor Version 5.00", "",
-                 f"; {APP_NAME} {APP_VERSION} - valeurs d'origine sauvegardées le "
-                 f"{(self.data or {}).get('created_at', '?')} ({self.username})", ""]
+        lines = [
+            "Windows Registry Editor Version 5.00",
+            "",
+            f"; {APP_NAME} {APP_VERSION} - valeurs d'origine sauvegardées le "
+            f"{(self.data or {}).get('created_at', '?')} ({self.username})",
+            "",
+        ]
         grouped = {}
         for entry in entries:
             grouped.setdefault(entry["key"], []).append(entry)

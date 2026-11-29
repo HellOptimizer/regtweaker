@@ -26,17 +26,53 @@ from datetime import datetime
 
 from rtcore import APP_NAME, APP_VERSION, SITE_URL
 from rtcore.backup import BackupStore
-from rtcore.catalog import (ACCESS, CATEGORIES, DELETE, DESKTOP, MOUSE, REBOOT, RESTART_LABELS, SESSION,
-                            build_catalog, tweak_details, tweak_status)
+from rtcore.catalog import (
+    ACCESS,
+    CATEGORIES,
+    DELETE,
+    DESKTOP,
+    MOUSE,
+    REBOOT,
+    RESTART_LABELS,
+    SESSION,
+    build_catalog,
+    tweak_details,
+    tweak_status,
+)
 from rtcore.cleanup import ITEMS as CLEANUP_ITEMS
 from rtcore.cleanup import clean as clean_item
 from rtcore.cleanup import scan as scan_item
-from rtcore.registry import (data_to_json, delete_tree, delete_value, describe_os_error, prune_empty_keys,
-                             read_data, read_value, short_key, values_equal, write_value)
+from rtcore.registry import (
+    data_to_json,
+    delete_tree,
+    delete_value,
+    describe_os_error,
+    prune_empty_keys,
+    read_data,
+    read_value,
+    short_key,
+    values_equal,
+    write_value,
+)
 from rtcore.startup import ApprovedRef, is_enabled, list_items, set_enabled
-from rtcore.system import (broadcast_setting_change, create_restore_point, format_size, is_admin, light_theme,
-                           logoff, reboot, refresh_explorer, relaunch_as_admin, set_accessibility_flags,
-                           set_hover_time, set_menu_delay, set_min_animate, set_mouse, windows_build, windows_label)
+from rtcore.system import (
+    broadcast_setting_change,
+    create_restore_point,
+    format_size,
+    is_admin,
+    light_theme,
+    logoff,
+    reboot,
+    refresh_explorer,
+    relaunch_as_admin,
+    set_accessibility_flags,
+    set_hover_time,
+    set_menu_delay,
+    set_min_animate,
+    set_mouse,
+    windows_build,
+    windows_label,
+)
 
 
 # ======================================================================
@@ -62,8 +98,9 @@ def setup_file_logger(log_dir: str) -> logging.Logger:
     logger = logging.getLogger(APP_NAME)
     logger.setLevel(logging.INFO)
     if not logger.handlers:
-        handler = logging.FileHandler(os.path.join(log_dir, f"regtweaker-{datetime.now():%Y-%m-%d}.log"),
-                                      encoding="utf-8")
+        handler = logging.FileHandler(
+            os.path.join(log_dir, f"regtweaker-{datetime.now():%Y-%m-%d}.log"), encoding="utf-8"
+        )
         handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
         logger.addHandler(handler)
     return logger
@@ -168,9 +205,19 @@ class Controller:
     # ------------------------------------------------------------------ état
     @staticmethod
     def tweak_public(t):
-        return {"id": t.id, "category": t.category, "name": t.name, "description": t.description, "note": t.note,
-                "restart": t.restart, "restartLabel": t.when or RESTART_LABELS[t.restart], "recommended": t.recommended,
-                "advanced": t.advanced, "hklm": t.hklm, "details": tweak_details(t)}
+        return {
+            "id": t.id,
+            "category": t.category,
+            "name": t.name,
+            "description": t.description,
+            "note": t.note,
+            "restart": t.restart,
+            "restartLabel": t.when or RESTART_LABELS[t.restart],
+            "recommended": t.recommended,
+            "advanced": t.advanced,
+            "hklm": t.hklm,
+            "details": tweak_details(t),
+        }
 
     def pending_info(self):
         return {"session": len(self.pending[SESSION]), "reboot": len(self.pending[REBOOT])}
@@ -183,7 +230,10 @@ class Controller:
     def describe(self):
         return {
             "app": {"name": APP_NAME, "version": APP_VERSION, "site": SITE_URL},
-            "admin": self.admin, "user": current_user(), "windows": windows_label(self.build), "build": self.build,
+            "admin": self.admin,
+            "user": current_user(),
+            "windows": windows_label(self.build),
+            "build": self.build,
             "theme": "light" if light_theme() else "dark",
             "categories": CATEGORIES,
             "tweaks": [self.tweak_public(t) for t in self.catalog],
@@ -222,22 +272,31 @@ class Controller:
             self.emit("ready")  # l'écran de démarrage ne reste jamais bloqué, même en cas d'erreur
 
     def _init_state(self):
-        self.log("info", f"{APP_NAME} {APP_VERSION} — {windows_label(self.build)} (build {self.build}), session de "
-                         f"{current_user()}{' (administrateur)' if self.admin else ' (mode limité)'}.")
+        self.log(
+            "info",
+            f"{APP_NAME} {APP_VERSION} — {windows_label(self.build)} (build {self.build}), session de "
+            f"{current_user()}{' (administrateur)' if self.admin else ' (mode limité)'}.",
+        )
         try:
             if self.backup.load():
                 self.log("info", f"Sauvegarde chargée : {self.backup.stats()['captured']} valeurs d'origine.")
                 if self.backup.migrated_from:
-                    self.log("dim", f"Sauvegarde convertie depuis le format v{self.backup.migrated_from} "
-                                    "(copie de l'original conservée).")
+                    self.log(
+                        "dim",
+                        f"Sauvegarde convertie depuis le format v{self.backup.migrated_from} "
+                        "(copie de l'original conservée).",
+                    )
             else:
                 self.backup.new()
                 self.log("info", "Premier lancement : enregistrement des valeurs d'origine.")
         except (OSError, ValueError) as error:
             archived = self.backup.archive()
             self.backup.new()
-            self.log("error", f"Sauvegarde illisible ({error}) : une nouvelle est créée"
-                              + (f", l'ancienne est conservée ({archived})." if archived else "."))
+            self.log(
+                "error",
+                f"Sauvegarde illisible ({error}) : une nouvelle est créée"
+                + (f", l'ancienne est conservée ({archived})." if archived else "."),
+            )
         added, failed = self.backup.ensure([c for t in self.catalog for c in t.changes], self.sources)
         self.backup.save()
         if added:
@@ -255,8 +314,10 @@ class Controller:
         if state["done"] or not state["enabled"] or not self.admin:
             return
         state["done"] = True
-        with self.job("Création d'un point de restauration système…",
-                      "Une seule fois par session, avant la première modification. Cela peut prendre une minute."):
+        with self.job(
+            "Création d'un point de restauration système…",
+            "Une seule fois par session, avant la première modification. Cela peut prendre une minute.",
+        ):
             try:
                 ok, output = create_restore_point(f"{APP_NAME} - avant modification")
             except (OSError, subprocess.SubprocessError) as error:
@@ -264,8 +325,11 @@ class Controller:
         if ok:
             self.log("ok", "Point de restauration système créé." + (f" ({output})" if output else ""))
         else:
-            self.log("warn", f"Point de restauration non créé : {output or 'erreur inconnue'}. "
-                             "La sauvegarde RegTweaker reste active.")
+            self.log(
+                "warn",
+                f"Point de restauration non créé : {output or 'erreur inconnue'}. "
+                "La sauvegarde RegTweaker reste active.",
+            )
 
     # ------------------------------------------------------------------ réglages
     def _apply(self, tweak):
@@ -293,7 +357,9 @@ class Controller:
             entry = self.backup.entry_for(change)
             try:
                 original = BackupStore.original_value(entry)
-                same_as_tweak = bool(entry and entry.get("exists")) and values_equal(change.type, original, change.value)
+                same_as_tweak = bool(entry and entry.get("exists")) and values_equal(
+                    change.type, original, change.value
+                )
                 if entry and entry.get("captured") and not same_as_tweak:
                     ok, message = BackupStore.restore_entry(entry)
                     if not ok:
@@ -320,11 +386,17 @@ class Controller:
                 set_menu_delay(int(read_data(DESKTOP, "MenuShowDelay", "400")))
                 set_hover_time(int(read_data(MOUSE, "MouseHoverTime", "400")))
             elif tweak.live == "mouse":
-                set_mouse(int(read_data(MOUSE, "MouseThreshold1", "6")), int(read_data(MOUSE, "MouseThreshold2", "10")),
-                          int(read_data(MOUSE, "MouseSpeed", "1")))
+                set_mouse(
+                    int(read_data(MOUSE, "MouseThreshold1", "6")),
+                    int(read_data(MOUSE, "MouseThreshold2", "10")),
+                    int(read_data(MOUSE, "MouseSpeed", "1")),
+                )
             elif tweak.live == "accessibility":
-                for kind, sub, fallback in (("sticky", "StickyKeys", 510), ("filter", "Keyboard Response", 126),
-                                            ("toggle", "ToggleKeys", 62)):
+                for kind, sub, fallback in (
+                    ("sticky", "StickyKeys", 510),
+                    ("filter", "Keyboard Response", 126),
+                    ("toggle", "ToggleKeys", 62),
+                ):
                     set_accessibility_flags(kind, int(read_data(ACCESS + "\\" + sub, "Flags", str(fallback))))
             elif tweak.live == "effects":
                 set_min_animate(str(read_data(DESKTOP + r"\WindowMetrics", "MinAnimate", "1")) != "0")
@@ -361,8 +433,9 @@ class Controller:
         self._after_change(tweak, errors, on)
 
     def task_apply_recommended(self):
-        todo = [t for t in self.catalog
-                if t.recommended and self.statuses.get(t.id) != "on" and (self.admin or not t.hklm)]
+        todo = [
+            t for t in self.catalog if t.recommended and self.statuses.get(t.id) != "on" and (self.admin or not t.hklm)
+        ]
         done, failed = [], []
         if todo:
             with self.job("Activation des réglages recommandés…"):
@@ -457,8 +530,12 @@ class Controller:
                     size = scan_item(item["id"])
                 except Exception:
                     size = None
-            result = {"id": item["id"], "size": size, "locked": locked,
-                      "sizeText": format_size(size) if size is not None else None}
+            result = {
+                "id": item["id"],
+                "size": size,
+                "locked": locked,
+                "sizeText": format_size(size) if size is not None else None,
+            }
             results.append(result)
             self.emit("cleanup_item", **result)
         self.emit("cleanup_done", items=results)
@@ -543,10 +620,13 @@ class Api:
         if not c.backup.entries:
             return {"ok": False, "error": "Aucune sauvegarde disponible."}
         import webview  # dépendance d'interface, importée à la demande
+
         result = c.window.create_file_dialog(
-            webview.FileDialog.SAVE, directory=os.path.expanduser("~\\Documents"),
+            webview.FileDialog.SAVE,
+            directory=os.path.expanduser("~\\Documents"),
             save_filename=f"RegTweaker_sauvegarde_{datetime.now():%Y-%m-%d}.reg",
-            file_types=("Fichier de registre (*.reg)",))
+            file_types=("Fichier de registre (*.reg)",),
+        )
         if not result:
             return {"ok": False, "cancelled": True}
         path = result if isinstance(result, str) else result[0]
@@ -622,7 +702,9 @@ def style_native_window(title: str, light: bool):
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog=APP_NAME, description="Réglages Windows simples et réversibles — HellOptimizer.fr")
+    parser = argparse.ArgumentParser(
+        prog=APP_NAME, description="Réglages Windows simples et réversibles — HellOptimizer.fr"
+    )
     parser.add_argument("--no-elevate", action="store_true", help="ne pas demander l'élévation UAC au démarrage")
     parser.add_argument("--debug", action="store_true", help="active les outils de développement de l'interface")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {APP_VERSION}")
@@ -654,19 +736,30 @@ def main(argv=None) -> int:
         pass
     title = f"{APP_NAME} — HellOptimizer"
     window = webview.create_window(
-        title, url=resource_path(os.path.join("ui", "index.html")),
-        js_api=Api(controller), width=width, height=height, x=x, y=y, min_size=(980, 620),
-        background_color="#f3f3f3" if light else "#101319", text_select=False,
+        title,
+        url=resource_path(os.path.join("ui", "index.html")),
+        js_api=Api(controller),
+        width=width,
+        height=height,
+        x=x,
+        y=y,
+        min_size=(980, 620),
+        background_color="#f3f3f3" if light else "#101319",
+        text_select=False,
     )
     controller.window = window
-    controller.on_page_ready = lambda: style_native_window(title, light)  # après chargement : jamais pendant l'initialisation de WebView2
+    controller.on_page_ready = lambda: style_native_window(
+        title, light
+    )  # après chargement : jamais pendant l'initialisation de WebView2
 
     def on_closing():
         if controller.busy:
             answer = native_message(
                 "Opération en cours",
                 "Une opération est en cours. Quitter maintenant peut laisser un réglage à moitié appliqué "
-                "(il reste annulable).\n\nQuitter quand même ?", 0x34)
+                "(il reste annulable).\n\nQuitter quand même ?",
+                0x34,
+            )
             return answer == 6  # IDYES
         return True
 
@@ -674,9 +767,13 @@ def main(argv=None) -> int:
     try:
         webview.start(gui="edgechromium", debug=args.debug, private_mode=True)
     except Exception as error:
-        native_message(APP_NAME, "Impossible d'ouvrir l'interface : le composant Microsoft Edge WebView2 est "
-                                 f"peut-être absent.\n\nDétail : {error}\n\nTéléchargez-le sur "
-                                 "https://go.microsoft.com/fwlink/p/?LinkId=2124703", 0x10)
+        native_message(
+            APP_NAME,
+            "Impossible d'ouvrir l'interface : le composant Microsoft Edge WebView2 est "
+            f"peut-être absent.\n\nDétail : {error}\n\nTéléchargez-le sur "
+            "https://go.microsoft.com/fwlink/p/?LinkId=2124703",
+            0x10,
+        )
         return 1
     return 0
 

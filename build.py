@@ -36,7 +36,8 @@ def write_version_file(version: str) -> str:
     path = os.path.join(BUILD, "version_info.txt")
     os.makedirs(BUILD, exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:
-        handle.write(f"""VSVersionInfo(
+        handle.write(
+            f"""VSVersionInfo(
   ffi=FixedFileInfo(filevers=({tup}), prodvers=({tup}), mask=0x3f, flags=0x0, OS=0x40004,
                     fileType=0x1, subtype=0x0, date=(0, 0)),
   kids=[
@@ -52,7 +53,8 @@ def write_version_file(version: str) -> str:
     VarFileInfo([VarStruct('Translation', [0x040C, 1200])])
   ]
 )
-""")
+"""
+        )
     return path
 
 
@@ -61,14 +63,34 @@ def main():
     ensure_logo()
     version_file = write_version_file(version)
     command = [
-        sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--windowed",
-        "--uac-admin", "--name", "RegTweaker", "--icon", ICON,
-        "--add-data", f"{ICON}{os.pathsep}.",
-        "--add-data", f"{UI}{os.pathsep}ui",
-        "--collect-data", "webview",
-        "--exclude-module", "tkinter", "--exclude-module", "PIL",
-        "--version-file", version_file,
-        "--workpath", os.path.join(BUILD, "pyinstaller"), "--specpath", BUILD,
+        sys.executable,
+        "-m",
+        "PyInstaller",
+        "--noconfirm",
+        "--clean",
+        "--onefile",
+        "--windowed",
+        "--uac-admin",
+        "--name",
+        "RegTweaker",
+        "--icon",
+        ICON,
+        "--add-data",
+        f"{ICON}{os.pathsep}.",
+        "--add-data",
+        f"{UI}{os.pathsep}ui",
+        "--collect-data",
+        "webview",
+        "--exclude-module",
+        "tkinter",
+        "--exclude-module",
+        "PIL",
+        "--version-file",
+        version_file,
+        "--workpath",
+        os.path.join(BUILD, "pyinstaller"),
+        "--specpath",
+        BUILD,
         os.path.join(ROOT, "RegTweaker.py"),
     ]
     subprocess.run(command, check=True, cwd=ROOT)
