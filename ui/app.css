@@ -1242,3 +1242,607 @@ svg {
     grid-template-columns: 1fr 1fr;
   }
 }
+
+/* ==================================================================== Identité 3.0 — « le tableau »
+   RegTweaker se présente comme un tableau de commande : chaque réglage est un circuit avec son levier I/O
+   (les marques Marche/Arrêt des interrupteurs électriques) et son étiquette, la valeur réellement écrite dans
+   le registre. L'accueil est le tableau général : un témoin par réglage, plein quand il est en marche.
+   Titres et étiquettes en Bahnschrift, la version Microsoft de la DIN 1451, la police des plaques industrielles.
+   Aplats seulement, angles presque droits, aucun dégradé ni halo. Le violet n'est que le voyant. */
+:root,
+:root[data-theme="dark"] {
+  --bg: #131218;
+  --rail: #0e0d12;
+  --surface: #1a1920;
+  --surface-2: #222129;
+  --hover: #1f1e26;
+  --line: rgba(222, 216, 255, .08);
+  --line-2: rgba(222, 216, 255, .15);
+  --text: #efedf5;
+  --muted: #aaa6b8;
+  --faint: #7b778b;
+  --accent: #8b7bff;
+  --accent-ink: #110c27;
+  --accent-soft: rgba(139, 123, 255, .13);
+  --accent-text: #b8adff;
+  --lever: #3b3946;
+  --knob: #8f8aa3;
+  --head: "Bahnschrift", "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  --mono: "Cascadia Mono", Consolas, monospace;
+}
+
+:root[data-theme="light"] {
+  --bg: #eeedf2;
+  --rail: #e3e1ea;
+  --surface: #ffffff;
+  --surface-2: #f6f5f9;
+  --hover: #f3f2f8;
+  --line: rgba(35, 28, 80, .09);
+  --line-2: rgba(35, 28, 80, .18);
+  --text: #1a1726;
+  --muted: #5a566b;
+  --faint: #878399;
+  --accent: #5b47d6;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(91, 71, 214, .1);
+  --accent-text: #4a37c2;
+  --lever: #c9c6d4;
+  --knob: #75718a;
+}
+
+/* ---- ossature : le rail à gauche, les modules à droite, angles presque droits */
+.nav {
+  background: var(--rail);
+  border-right: 1px solid var(--line);
+}
+
+.group,
+.tile,
+.board,
+.banner,
+.modal,
+.overlay-card {
+  border-radius: 6px;
+}
+
+.btn,
+.nav-item,
+.row-icon,
+.bilan-mark {
+  border-radius: 4px;
+}
+
+/* ---- typographie de plaque */
+.page-head h1,
+.board h2,
+.splash-title,
+.brand b,
+.tile .tile-value,
+.reading,
+.circuit-n {
+  font-family: var(--head);
+  font-stretch: 93%;
+  letter-spacing: -.01em;
+}
+
+.page-head h1 {
+  font-size: 30px;
+  font-weight: 600;
+}
+
+.brand b {
+  font-size: 19px;
+  font-weight: 600;
+}
+
+/* étiquette gravée : un mot en capitales, cadré d'un filet, comme sur une plaque */
+.plate,
+.section-title {
+  font: 600 11.5px/1 var(--head);
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.plate {
+  display: inline-block;
+  margin-bottom: 10px;
+  padding: 4px 7px 3px;
+  border: 1px solid var(--line-2);
+  border-radius: 2px;
+}
+
+.section-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 28px 0 12px;
+}
+
+.section-title::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+/* ---- navigation : un tiroir par page ; les catégories montrent leurs témoins */
+.nav-section {
+  font: 600 11px/1 var(--head);
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  padding: 18px 12px 8px;
+}
+
+.nav-item {
+  gap: 11px;
+}
+
+.nav-item.active {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.nav-item.active::before {
+  top: 9px;
+  bottom: 9px;
+  border-radius: 0 2px 2px 0;
+}
+
+/* ---- témoins : un carré par réglage */
+.bank {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  flex: none;
+}
+
+.bank i {
+  width: 6px;
+  height: 6px;
+  border-radius: 1px;
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+
+.bank i.on {
+  background: var(--accent);
+  box-shadow: none;
+}
+
+.bank i.partial,
+.bank i.warn {
+  background: var(--amber);
+  box-shadow: none;
+}
+
+.bank i.info {
+  background: var(--blue);
+  box-shadow: none;
+}
+
+/* catégorie : le nom, et dessous la rangée de ses témoins */
+.nav-item:has(.bank) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 5px 11px;
+  height: auto;
+  padding: 9px 12px;
+}
+
+.nav-item .bank {
+  grid-column: 2;
+  gap: 2px;
+}
+
+.nav-item .bank i {
+  width: 5px;
+  height: 5px;
+}
+
+/* ---- accueil : le tableau général */
+.board {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.circuits {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line);
+}
+
+.circuit {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 14px 12px;
+  padding: 18px 20px;
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  transition: background .125s;
+}
+
+.circuit:hover {
+  background: var(--hover);
+}
+
+.circuit-name {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+}
+
+.circuit-name svg {
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+}
+
+.circuit .bank {
+  grid-column: 1;
+  gap: 4px;
+}
+
+.circuit .bank i {
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+}
+
+.circuit-n {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.circuit-n small {
+  color: var(--faint);
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.board-msg {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 18px 20px;
+  border-top: 1px solid var(--line);
+}
+
+.board h2 {
+  margin: 0 0 4px;
+  font-size: 19px;
+  font-weight: 600;
+}
+
+.board p {
+  margin: 0;
+  color: var(--muted);
+  max-width: 62ch;
+}
+
+.board .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: none;
+}
+
+/* ---- instruments : une valeur lue, un geste */
+.tiles {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.tile {
+  gap: 8px;
+  padding: 16px 18px;
+}
+
+.tile .tile-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.tile .tile-title svg {
+  width: 16px;
+  height: 16px;
+}
+
+.tile .tile-value {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+@media (max-width: 980px) {
+  .tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .circuits {
+    grid-template-columns: 1fr;
+  }
+
+  .board-msg {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+/* ---- le levier I/O : en haut et violet en marche, en bas et gris à l'arrêt */
+.switch {
+  width: 30px;
+  height: 46px;
+  padding: 0;
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  background: var(--rail);
+  transition: border-color .125s;
+}
+
+.switch i {
+  top: 3px;
+  left: 3px;
+  right: 3px;
+  width: auto;
+  height: 20px;
+  border-radius: 2px;
+  background: var(--lever);
+  transform: translateY(20px);
+  transition: transform .125s cubic-bezier(.2, .8, .3, 1), background .125s;
+}
+
+/* la fente dans laquelle glisse le levier */
+.switch::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 7px;
+  bottom: 7px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--line-2);
+}
+
+.switch span {
+  position: absolute;
+  left: 0;
+  right: 0;
+  font: 700 12px/20px var(--head);
+  text-align: center;
+  pointer-events: none;
+  transition: opacity .125s;
+}
+
+/* les symboles de la norme CEI 60417 : un trait pour Marche, un cercle pour Arrêt */
+.switch span {
+  font-size: 0;
+}
+
+.switch span::before {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+  background: currentColor;
+}
+
+.switch span:first-of-type::before {
+  width: 2px;
+  height: 9px;
+  border-radius: 1px;
+}
+
+.switch span:last-of-type::before {
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  background: none;
+  box-sizing: border-box;
+}
+
+.switch span:first-of-type {
+  top: 3px;
+  color: var(--accent-ink);
+  opacity: 0;
+}
+
+.switch span:last-of-type {
+  bottom: 3px;
+  color: var(--knob);
+}
+
+.switch:hover {
+  border-color: var(--knob);
+}
+
+.switch:hover i {
+  width: auto;
+  transform: translateY(18px);
+}
+
+.switch.on {
+  background: var(--rail);
+  border-color: var(--accent);
+}
+
+.switch.on i {
+  background: var(--accent);
+  transform: translateY(0);
+}
+
+.switch.on:hover i {
+  width: auto;
+  transform: translateY(2px);
+}
+
+.switch.on span:first-of-type {
+  opacity: 1;
+}
+
+.switch.on span:last-of-type {
+  opacity: 0;
+}
+
+/* ---- l'étiquette du circuit : la valeur écrite dans le registre */
+.row-meta .tag {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font: 11.5px/1.5 var(--mono);
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pill {
+  border-radius: 2px;
+}
+
+/* ---- bilan : le relevé */
+.bilan-hero {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  padding: 20px;
+  margin-bottom: 16px;
+}
+
+.bilan-hero h2 {
+  margin: 0 0 4px;
+}
+
+.bilan-hero .actions {
+  margin-top: 14px;
+}
+
+.strip {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: none;
+  width: 196px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.bank.big {
+  gap: 4px;
+}
+
+.bank.big i {
+  width: 16px;
+  height: 26px;
+  border-radius: 2px;
+}
+
+.bilan-row {
+  align-items: flex-start;
+}
+
+.bilan-mark {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  margin-top: 2px;
+  background: var(--surface-2);
+}
+
+.bilan-mark svg {
+  width: 17px;
+  height: 17px;
+}
+
+.bilan-row.warn .bilan-mark {
+  background: rgba(245, 176, 65, .14);
+  color: var(--amber);
+}
+
+.bilan-row.ok .bilan-mark {
+  color: var(--green);
+}
+
+.bilan-row.info .bilan-mark {
+  color: var(--blue);
+}
+
+.reading {
+  min-width: 112px;
+  flex: none;
+  padding-top: 2px;
+  text-align: right;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.bilan-row.warn .reading {
+  color: var(--amber);
+}
+
+.bilan-row.ok .row-title {
+  color: var(--muted);
+}
+
+.bilan-row .row-side .btn svg {
+  width: 14px;
+  height: 14px;
+  margin-left: 4px;
+}
+
+@media (max-width: 760px) {
+  .bilan-hero {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .reading {
+    width: 84px;
+    font-size: 15px;
+  }
+}
+
+/* bilan groupé par thème : le nombre de points à corriger à côté du titre, le guide sous chaque ligne */
+.section-title .todo {
+  color: var(--amber);
+  font: 600 12px/1 "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.bilan-row .guide-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  color: var(--accent-text);
+  font-size: 12.5px;
+}
+
+.bilan-row .guide-link svg {
+  width: 12px;
+  height: 12px;
+}

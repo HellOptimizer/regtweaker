@@ -392,6 +392,26 @@ def build_catalog(build: int) -> list:
             note="Edge affichera « Géré par votre organisation » : c'est normal.",
         ),
         Tweak(
+            "background_apps",
+            "performance",
+            "Applications en arrière-plan coupées",
+            "Les applications du Microsoft Store (Courrier, Météo, Photos…) ne tournent plus en arrière-plan quand "
+            "vous ne les utilisez pas : moins de processeur et de mémoire occupés.",
+            [dword(POL_LM + r"\Windows\AppPrivacy", "LetAppsRunInBackground", 2)],
+            restart=REBOOT,
+            note="Les notifications de ces applications n'arrivent plus quand elles sont fermées.",
+        ),
+        Tweak(
+            "delivery_opt",
+            "performance",
+            "Pas de partage des mises à jour",
+            "Windows n'envoie plus de morceaux de mises à jour aux autres PC d'Internet : votre connexion reste "
+            "libre, utile en jeu en ligne.",
+            [dword(POL_LM + r"\Windows\DeliveryOptimization", "DODownloadMode", 0)],
+            recommended=True,
+            when="Au prochain téléchargement de mise à jour",
+        ),
+        Tweak(
             "usb_suspend",
             "performance",
             "Éviter les déconnexions USB",
@@ -437,8 +457,9 @@ def build_catalog(build: int) -> list:
         Tweak(
             "game_priority",
             "gaming",
-            "Priorité aux jeux",
-            "Windows réserve davantage de processeur et de carte graphique au jeu en cours.",
+            "Priorité multimédia des jeux",
+            "Donne une priorité plus haute aux jeux qui passent par le service multimédia de Windows (MMCSS). Peu de "
+            "jeux l'utilisent : l'effet est souvent nul, testez avant et après.",
             [
                 dword(MM + r"\Tasks\Games", "GPU Priority", 8, default=8),
                 dword(MM + r"\Tasks\Games", "Priority", 6, default=2),
@@ -448,6 +469,7 @@ def build_catalog(build: int) -> list:
                 dword(MM, "NetworkThrottlingIndex", 0xFFFFFFFF, default=10),
             ],
             restart=REBOOT,
+            advanced=True,
         ),
         Tweak(
             "power_throttling",
@@ -481,6 +503,19 @@ def build_catalog(build: int) -> list:
             advanced=True,
         ),
         Tweak(
+            "vbs_off",
+            "gaming",
+            "Désactiver l'intégrité de la mémoire",
+            "La protection « intégrité de la mémoire » (VBS) peut coûter des images par seconde dans certains jeux. "
+            "La couper retire une protection de Windows contre les pilotes malveillants.",
+            [dword(HKLM + r"\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity",
+                   "Enabled", 0, default=1)],
+            restart=REBOOT,
+            advanced=True,
+            note="Réservé à un PC de jeu. Microsoft conseille de la laisser active ; vous pouvez la réactiver ici ou "
+            "dans Sécurité Windows, Sécurité de l'appareil, Isolation du noyau.",
+        ),
+        Tweak(
             "timer_resolution",
             "gaming",
             "Résolution de minuterie globale",
@@ -499,9 +534,9 @@ def build_catalog(build: int) -> list:
         Tweak(
             "driver_updates",
             "gaming",
-            "Garder vos pilotes graphiques",
-            "Windows Update ne remplace plus vos pilotes par ses propres versions. Pensez à les mettre à jour "
-            "vous-même.",
+            "Garder vos pilotes",
+            "Windows ne remplace plus vos pilotes (graphiques et autres) par ses propres versions. Pensez à les "
+            "mettre à jour vous-même depuis le site du fabricant.",
             [
                 dword(
                     HKLM + r"\SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching",

@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import collections
 import contextlib
+import json
 import ctypes
 import logging
 import os
@@ -25,8 +26,10 @@ import webbrowser
 from datetime import datetime
 
 from rtcore import APP_NAME, APP_VERSION, SITE_URL
+from rtcore import bilan
 from rtcore.backup import BackupStore
 from rtcore.catalog import (
+    Change,
     ACCESS,
     CATEGORIES,
     DELETE,
@@ -474,6 +477,7 @@ class Controller:
 
     def task_undo_all(self):
         ok, fail, _ = self._restore_entries(list(self.backup.entries), "Annulation de toutes les modifications…")
+        self._power_restore()
         self.refresh_startup()
         self.emit("result", action="undo_all", ok=ok, failed=fail)
 
@@ -481,6 +485,81 @@ class Controller:
         entries = self.backup.legacy_entries(self.catalog_idents)
         ok, fail, _ = self._restore_entries(entries, "Annulation des anciens réglages…")
         self.emit("result", action="undo_legacy", ok=ok, failed=fail)
+
+    # ------------------------------------------------------------------ bilan de performance
+    @property
+    def _power_file(self):
+        return os.path.join(self.paths.backup_dir, "mode_alimentation.json")
+
+    def refresh_bilan(self):
+        """Lecture seule, hors de la file de travail : le bilan ne bloque jamais un réglage en cours."""
+        try:
+            startup = sum(1 for i in self.startup_items.values() if i.get("enabled")) if self.startup_items else None
+            items = bilan.checks(self.statuses, startup)
+        except Exception as error:  # le bilan ne doit jamais faire tomber l'application
+            self.log("warn", f"Bilan de performance incomplet : {error}")
+            items = []
+        self.emit("bilan", items=items)
+
+    def _power_on(self):
+        guid, name = bilan.active_scheme()
+        if bilan.is_performance(guid, name):
+            return
+        if not os.path.exists(self._power_file):  # on garde le mode d'origine, pas un mode intermédiaire
+            with open(self._power_file, "w", encoding="utf-8") as f:
+                json.dump({"guid": guid, "name": name}, f)
+        target, target_name = bilan.performance_scheme()
+        bilan.set_scheme(target)
+        self.log("ok", f"✓ Mode d'alimentation : « {target_name} » (avant : « {name} »).")
+
+    def _power_restore(self):
+        if not os.path.exists(self._power_file):
+            return
+        try:
+            with open(self._power_file, encoding="utf-8") as f:
+                saved = json.load(f)
+            bilan.set_scheme(saved["guid"])
+            os.remove(self._power_file)
+            self.log("ok", f"✓ Mode d'alimentation d'origine rétabli : « {saved.get('name', '')} ».")
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            self.log("error", f"✗ Mode d'alimentation d'origine non rétabli : {error}")
+
+    def _game_mode_on(self):
+        """Remet le Mode Jeu par défaut de Windows (valeurs supprimées), après sauvegarde pour pouvoir annuler."""
+        changes = [Change(bilan.GAMEBAR, name, "REG_DWORD", 1) for name in bilan.GAME_MODE_VALUES]
+        self.backup.ensure(changes, {c.ident: "Mode Jeu" for c in changes})
+        self.backup.save()
+        for c in changes:
+            delete_value(c.key, c.name)
+        self.log("ok", "✓ Mode Jeu réactivé (réglage par défaut de Windows).")
+
+    def _fix(self, fix_id):
+        if fix_id == "power":
+            self._power_on()
+        elif fix_id == "game_mode":
+            self._game_mode_on()
+        elif fix_id in self.by_id:
+            tweak = self.by_id[fix_id]
+            self._after_change(tweak, self._apply(tweak), True, quiet=True)
+
+    def task_fix(self, fix_ids):
+        fix_ids = [f for f in fix_ids if f in ("power", "game_mode") or f in self.by_id]
+        if not fix_ids:
+            return
+        if not self.admin:
+            self.emit("toast", level="error", text="Droits administrateur requis pour corriger le bilan.")
+            return
+        with self.job("Correction du bilan de performance…"):
+            self.ensure_restore_point()
+            for index, fix_id in enumerate(fix_ids, start=1):
+                self.progress(index - 1, len(fix_ids), fix_id)
+                try:
+                    self._fix(fix_id)
+                except (OSError, subprocess.SubprocessError, ValueError) as error:
+                    self.log("error", f"✗ {fix_id} : {error}")
+            self.progress(len(fix_ids), len(fix_ids), "Terminé")
+            self.push_backup()
+        self.refresh_bilan()
 
     # ------------------------------------------------------------------ applications au démarrage
     @staticmethod
@@ -597,6 +676,19 @@ class Api:
 
     def refresh_startup(self):
         threading.Thread(target=self._c.refresh_startup, daemon=True).start()
+        return {"ok": True}
+
+    def bilan(self):
+        threading.Thread(target=self._c.refresh_bilan, daemon=True).start()
+        return {"ok": True}
+
+    def fix(self, ids):
+        self._c.submit(self._c.task_fix, [str(i) for i in (ids or [])])
+        return {"ok": True}
+
+    def open_uri(self, uri):
+        if str(uri).startswith(("ms-settings:", "https://helloptimizer.fr/")):  # jamais d'adresse arbitraire
+            os.startfile(str(uri))
         return {"ok": True}
 
     def set_startup(self, item_id, enabled):

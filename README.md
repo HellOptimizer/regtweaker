@@ -1,27 +1,33 @@
-# RegTweaker 2.1 — HellOptimizer.fr
+# RegTweaker 3.0 — HellOptimizer.fr
 
-RegTweaker propose des réglages Windows simples, sauvegardés et réversibles, pour Windows 10 et 11, ainsi que deux outils du quotidien : les applications au démarrage et le nettoyage de disque.
+RegTweaker propose des réglages Windows simples, sauvegardés et réversibles, pour Windows 10 et 11, un **bilan de performance** qui mesure ce qui freine réellement le PC, et deux outils du quotidien : les applications au démarrage et le nettoyage de disque.
 
 - Page publique : https://helloptimizer.fr/download/regtweaker
 - Fiche détaillée : https://helloptimizer.fr/software/pack-details-3
-- Version publiée : [Release v2.1.0](https://github.com/HellOptimizer/regtweaker/releases/tag/v2.1.0), exécutable identique à celui du site (voir `VERIFIER.md`)
+- Version publiée : [Release v3.0.0](https://github.com/HellOptimizer/regtweaker/releases/tag/v3.0.0), exécutable identique à celui du site (voir `VERIFIER.md`)
 
 ## Utilisation
 
 | Méthode | Commande |
 |---|---|
-| Exécutable (recommandé) | `RegTweaker-2.1.0.exe` téléchargé sur le site, ou `dist\RegTweaker.exe` après `python build.py` : il demande lui-même les droits administrateur |
+| Exécutable (recommandé) | `RegTweaker-3.0.0.exe` téléchargé sur le site, ou `dist\RegTweaker.exe` après `python build.py` : il demande lui-même les droits administrateur |
 | Depuis les sources | `python RegTweaker.py` (relance automatique en administrateur) |
 | Sans élévation | `python RegTweaker.py --no-elevate` (mode limité : les réglages du système sont verrouillés) |
 | Outils de développement | `python RegTweaker.py --no-elevate --debug` |
 
-- **Accueil** : l'état du PC et un bouton **Activer les recommandations**. Les 13 réglages recommandés conviennent à tous les PC, portables compris.
+- **Accueil** : l'état du PC et un bouton **Activer les recommandations**. Les 14 réglages recommandés conviennent à tous les PC, portables compris.
+- **Bilan de performance** : les vérifications mesurables des guides de helloptimizer.fr, jusqu'à 26 points en cinq thèmes. Chaque ligne affiche la valeur relevée et le guide qui l'explique. Le test réseau échange 20 pings avec la box, sans passer par Internet. Le bilan ne fait que lire ; chaque correction proposée (**Corriger**, **Tout corriger**) est sauvegardée et annulable, y compris le passage au mode d'alimentation **Performances optimales**.
+  - Processeur et mémoire : mode d'alimentation (y compris « Meilleures performances »), charge du processeur au repos, vitesse de la mémoire (XMP ou EXPO), mémoire disponible, mémoire virtuelle, intégrité de la mémoire.
+  - Carte graphique et écran : écran branché sur la carte graphique ou sur la carte mère, fréquence de l'écran, température et ralentissement thermique (NVIDIA), Resizable BAR, âge du pilote, planification GPU, optimisations des jeux fenêtrés.
+  - Windows et jeux : Mode Jeu, enregistrement de la Game Bar, Edge en arrière-plan, Secure Boot et TPM 2.0.
+  - Stockage et stabilité : place libre, type et état du disque système, applications au démarrage, mise à jour en attente, écrans bleus des 30 derniers jours.
+  - Réseau : Wi-Fi ou Ethernet, 20 pings vers la box (sans passer par Internet), économies d'énergie de la carte Ethernet, mise en veille de la carte réseau.
 - **Réglages** (4 pages) : chaque réglage est un interrupteur qui montre l'état réel du PC et **s'applique tout de suite**. Les réglages délicats sont repliés dans « Réglages avancés ».
 - **Applications au démarrage** : le même mécanisme que l'onglet Démarrage du Gestionnaire des tâches. Rien n'est supprimé.
 - **Nettoyage** : fichiers temporaires, rapports d'erreurs, cache des mises à jour et corbeille, avec la taille récupérable.
 - **Sauvegarde** : export `.reg`, point de restauration, **Tout annuler** et historique.
 
-L'interface suit le thème clair ou sombre de Windows. Elle utilise Microsoft Edge WebView2, déjà intégré à Windows 10 et 11 à jour.
+L'interface se présente comme un tableau de commande : chaque réglage a son levier Marche/Arrêt et l'étiquette de la valeur écrite dans le registre, l'accueil montre un témoin par réglage, et le bilan affiche la valeur relevée (Hz, MT/s, %). Elle suit le thème clair ou sombre de Windows. Elle utilise Microsoft Edge WebView2, déjà intégré à Windows 10 et 11 à jour.
 
 ## Fonctionnement d'un réglage
 
@@ -37,13 +43,15 @@ Certains réglages agissent immédiatement : menus, souris, touches rémanentes,
 |---|---|
 | `RegTweaker.py` | Contrôleur (file de travail unique pour les modifications) et API exposée à l'interface |
 | `rtcore/registry.py` | Accès natif au registre (`winreg`, vue 64 bits), nettoyage des clés créées |
-| `rtcore/catalog.py` | Les 30 réglages : valeurs, valeurs par défaut de Windows, prise d'effet, recommandés ou avancés |
+| `rtcore/catalog.py` | Les 33 réglages : valeurs, valeurs par défaut de Windows, prise d'effet, recommandés ou avancés |
 | `rtcore/backup.py` | Sauvegarde des valeurs d'origine (format v3, conversion automatique depuis v1 et v2), export `.reg` |
+| `rtcore/bilan.py` | Bilan de performance (lecture seule : `powercfg`, affichage, WMI, `nvidia-smi`, `tpmtool`, registre, ping de la box) et mode d'alimentation, avec retour au mode d'origine |
 | `rtcore/startup.py` | Applications au démarrage (`StartupApproved`, comme le Gestionnaire des tâches) |
 | `rtcore/cleanup.py` | Nettoyage de disque, avec garde-fous : aucun lien suivi, dossiers vérifiés, fichiers récents conservés |
 | `rtcore/system.py` | Droits, version de Windows, thème, point de restauration, application immédiate (`SystemParametersInfo`) |
 | `ui/` | Interface HTML/CSS/JS |
-| `tools/make_logo.py`, `assets/` | Logo vectoriel et icône multi-tailles |
+| `tools/make_logo.py`, `assets/` | Logo « l'arborescence » (une clé du registre dont la branche se termine par un interrupteur) et icône multi-tailles |
+| `tools/apercu.py` | Aperçu de l'interface dans un navigateur, avec les données réelles du PC, sans rien modifier |
 | `tools/verify_release.py` | Vérifie que l'exe publié correspond à ces sources (voir `VERIFIER.md`) |
 
 Fichiers de l'utilisateur : `%APPDATA%\RegTweaker\startup_backup\` pour la sauvegarde et `%APPDATA%\RegTweaker\logs\` pour les journaux.

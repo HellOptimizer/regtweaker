@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Preuve de correspondance : RegTweaker-2.1.0.exe publié <-> sources.
+"""Preuve de correspondance : RegTweaker-3.0.0.exe publié <-> sources.
 Compare le bytecode Python embarqué dans l'exe (PyInstaller) avec la compilation des fichiers sources,
 et les fichiers de l'interface (ui/) octet par octet.
 Usage : python -I -X utf8 verify_regtweaker.py <exe> <dossier source>"""

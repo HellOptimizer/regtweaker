@@ -33,6 +33,8 @@ const S = {
   busy: new Set(),
   openDetails: new Set(),
   openAdvanced: new Set(),
+  bilan: null,
+  bilanTimer: 0,
 };
 
 /* ================================================================ démarrage */
@@ -72,14 +74,25 @@ async function boot() {
   poll();
 }
 
+// le bilan relit le PC après chaque changement, une fois l'activité retombée
+function refreshBilan() {
+  clearTimeout(S.bilanTimer);
+  S.bilanTimer = setTimeout(() => api().bilan(), 900);
+}
+
 function poll() {
   api().poll().then((events) => events.forEach(onEvent)).catch(() => {}).finally(() => setTimeout(poll, 120));
 }
 
 function onEvent(e) {
   switch (e.kind) {
+    case "bilan":
+      S.bilan = e.items;
+      render();
+      break;
     case "ready":
       S.ready = true;
+      api().bilan();
       setTimeout(() => $("#splash").classList.add("done"), 200);
       render();
       break;
@@ -89,6 +102,7 @@ function onEvent(e) {
       break;
     case "tweak":
       S.busy.delete("t:" + e.id);
+      refreshBilan();
       if (e.status) S.statuses[e.id] = e.status;
       if (e.error) {
         S.errors[e.id] = e.error;
@@ -162,6 +176,7 @@ function render() {
   renderNav();
   const cat = S.cats.find((c) => c.id === S.page);
   const body = cat ? pageCategory(cat) :
+    S.page === "bilan" ? pageBilan() :
     S.page === "startup" ? pageStartup() :
     S.page === "cleanup" ? pageCleanup() :
     S.page === "backup" ? pageBackup() :
@@ -172,17 +187,23 @@ function render() {
 function renderNav() {
   const items = [
     ["home", "Accueil", "i-home"],
+    ["bilan", "Bilan de performance", "i-pulse"],
     ["§", "Réglages"]
   ];
-  for (const c of S.cats) items.push([c.id, c.name, c.icon, ""]);
+  for (const c of S.cats) items.push([c.id, c.name, c.icon, S.ready ? bank(S.tweaks.filter((t) => t.category === c.id)) : ""]);
   items.push(["§", "Outils"], ["startup", "Applications au démarrage", "i-rocket", ""], ["cleanup", "Nettoyage",
       "i-broom", ""
     ],
     ["backup", "Sauvegarde", "i-shield", ""]);
-  $("#nav").innerHTML = items.map(([id, name, ic]) => id === "§" ?
+  $("#nav").innerHTML = items.map(([id, name, ic, extra]) => id === "§" ?
     `<div class="nav-section">${esc(name)}</div>` :
-    `<button class="nav-item${S.page === id ? " active" : ""}" data-page="${id}">${icon(ic)}<span class="label">${esc(name)}</span></button>`
+    `<button class="nav-item${S.page === id ? " active" : ""}" data-page="${id}">${icon(ic)}<span class="label">${esc(name)}</span>${extra || ""}</button>`
   ).join("");
+}
+
+/* rangée de témoins : un carré par réglage, plein quand il est en marche */
+function bank(list) {
+  return `<span class="bank" aria-hidden="true">${list.map((t) => `<i class="${statusOf(t)}"></i>`).join("")}</span>`;
 }
 
 function banners() {
@@ -211,8 +232,6 @@ function pageHome() {
   const total = S.tweaks.length;
   const on = S.tweaks.filter(isOn).length;
   const todo = S.tweaks.filter((t) => t.recommended && !isOn(t) && !locked(t));
-  const circumference = 2 * Math.PI * 44;
-  const offset = S.ready ? circumference * (1 - on / Math.max(1, total)) : circumference;
   let heading, text, actions;
   if (!S.ready) {
     heading = "Analyse de votre PC…";
@@ -231,7 +250,11 @@ function pageHome() {
   }
   const startupOn = S.startup ? S.startup.filter((i) => i.enabled).length : 0;
   const cleanTotal = selectedCleanSize();
+  const warn = S.bilan ? S.bilan.filter((b) => b.state === "warn").length : null;
   const tiles = [
+    ["bilan", "i-pulse", "Bilan", warn === null ? "Mesure en cours…" : warn ? `${warn} point${plural(warn)} à corriger` :
+      "Rien à corriger", warn ? "Corriger" : "Voir"
+    ],
     ["startup", "i-rocket", "Démarrage", S.startup ?
       `${startupOn} application${plural(startupOn)} sur ${S.startup.length} au démarrage` : "Analyse…", "Gérer"
     ],
@@ -241,24 +264,76 @@ function pageHome() {
     ["backup", "i-shield", "Sauvegarde", S.backup ? `${S.backup.captured} valeurs d'origine conservées` : "…",
     "Voir"],
   ];
-  const cats = S.cats.map((c) => {
+  const banks = S.cats.map((c) => {
     const list = S.tweaks.filter((t) => t.category === c.id);
     const n = list.filter(isOn).length;
-    return `<div class="row clickable" data-go="${c.id}"><div class="row-icon">${icon(c.icon)}</div>
-      <div class="row-main"><div class="row-title">${esc(c.name)}</div><div class="row-desc">${esc(nb(c.subtitle))}</div></div>
-      <div class="row-side"><span class="size">${S.ready ? `${n} sur ${list.length}` : ""}</span>${icon("i-chevron", "go")}</div></div>`;
+    return `<button class="circuit" data-go="${c.id}"><span class="circuit-name">${icon(c.icon)}${esc(c.name)}</span>
+      ${bank(list)}<span class="circuit-n">${S.ready ? `${n}<small>/${list.length}</small>` : "–"}</span></button>`;
   }).join("");
-  return `<div class="page-head"><h1>Bienvenue</h1><p>${S.ready ? `${on} réglage${plural(on)} actif${plural(on)} sur ${total} sur ce PC.` : "&nbsp;"}</p></div>
-    <section class="hero${S.ready && !todo.length ? " done" : ""}">
-      <div class="ring"><svg viewBox="0 0 104 104"><circle class="track" cx="52" cy="52" r="44"/>
-        <circle class="value" cx="52" cy="52" r="44" stroke-dasharray="${circumference}" stroke-dashoffset="${offset}"/></svg>
-        <div class="num"><b>${S.ready ? on : "–"}</b><span>sur ${total}</span></div></div>
-      <div><h2>${esc(heading)}</h2><p>${esc(nb(text))}</p><div class="actions">${actions}</div></div>
+  return `<div class="page-head"><span class="plate">Tableau général</span><h1>${S.ready ? `${on} réglage${plural(on)} en marche` : "Analyse du PC…"}</h1>
+      <p>${S.ready ? `Sur ${total} disponibles. Chaque carré est un réglage : plein, il est appliqué.` : "&nbsp;"}</p></div>
+    <section class="board${S.ready && !todo.length ? " done" : ""}">
+      <div class="circuits">${banks}</div>
+      <div class="board-msg"><div><h2>${esc(heading)}</h2><p>${esc(nb(text))}</p></div><div class="actions">${actions}</div></div>
     </section>
+    <div class="section-title">Mesures et outils</div>
     <div class="tiles">${tiles.map(([page, ic, title, value, cta]) => `<button class="tile" data-go="${page}">
-      <span class="tile-icon">${icon(ic)}</span><span class="tile-title">${title}</span><span class="tile-value">${esc(value)}</span>
-      <span class="tile-go">${cta}${icon("i-chevron")}</span></button>`).join("")}</div>
-    <div class="section-title">Réglages</div><div class="group">${cats}</div>`;
+      <span class="tile-title">${icon(ic)}${title}</span><span class="tile-value">${esc(value)}</span>
+      <span class="tile-go">${cta}${icon("i-chevron")}</span></button>`).join("")}</div>`;
+}
+
+/* ---------------------------------------------------------------- bilan de performance */
+function pageBilan() {
+  const head = `<div class="page-head"><span class="plate">Relevé</span><h1>Bilan de performance</h1>
+    <p>Ce qui freine réellement ce PC, mesuré à l'instant. Chaque correction est sauvegardée et annulable.</p></div>`;
+  if (!S.bilan) return head + `<div class="group"><div class="empty"><span class="spin"></span>Mesure du PC…</div></div>`;
+  const warn = S.bilan.filter((b) => b.state === "warn");
+  const fixable = warn.filter((b) => b.fix && !(b.action && b.action.type === "tweak" && locked(S.byId[b.action.id] || {})));
+  const ok = S.bilan.filter((b) => b.state === "ok").length;
+  const summary = warn.length ?
+    `<section class="board bilan-hero"><div class="strip">${strip()}<span>${ok} sur ${S.bilan.length} au bon réglage</span></div>
+      <div><h2>${warn.length} point${plural(warn.length)} à améliorer</h2><p>${fixable.length ?
+        fixable.length === warn.length ? `${warn.length > 1 ? "Tous se corrigent" : "Il se corrige"} ici en un clic.` :
+        `${fixable.length} se corrige${fixable.length > 1 ? "nt" : ""} ici en un clic ; les autres se règlent hors de RegTweaker (Windows, BIOS ou matériel) : chaque ligne renvoie au guide.` :
+        `${warn.length > 1 ? "Ils se règlent" : "Il se règle"} hors de RegTweaker (Windows, BIOS ou matériel) : ${warn.length > 1 ? "chaque ligne renvoie" : "la ligne renvoie"} au guide qui explique comment.`}</p>
+      <div class="actions">${fixable.length ? `<button class="btn primary" data-action="fix-all" ${S.admin ? "" : "disabled"}>${icon("i-spark")}Tout corriger</button>` : ""}
+      <button class="btn ghost" data-action="bilan-refresh">Mesurer à nouveau</button></div></div></section>` :
+    `<section class="board done bilan-hero"><div class="strip">${strip()}<span>Tout est au bon réglage</span></div>
+      <div><h2>Rien ne freine ce PC</h2><p>Les points mesurés sont au bon réglage. Le bilan se met à jour après chaque changement.</p>
+      <div class="actions"><button class="btn ghost" data-action="bilan-refresh">Mesurer à nouveau</button></div></div></section>`;
+  const row = (b) => {
+    const a = b.action;
+    const btn = !a ? "" : a.type === "fix" || a.type === "power" || (a.type === "tweak" && b.fix) ?
+      `<button class="btn small primary" data-fix="${esc(b.fix)}" ${S.admin ? "" : "disabled"}>${esc(a.label)}</button>` :
+      a.type === "tweak" ? `<button class="btn small ghost" data-go="${esc((S.byId[a.id] || {}).category || "gaming")}" data-open="${esc(a.id)}">${esc(a.label)}</button>` :
+      a.type === "page" ? `<button class="btn small ghost" data-go="${esc(a.page)}">${esc(a.label)}</button>` :
+      a.type === "action" ? `<button class="btn small primary" data-action="${esc(a.action)}">${esc(a.label)}</button>` :
+      `<button class="btn small ghost" data-uri="${esc(a.uri || a.url)}">${esc(a.label)}${a.type === "guide" ? icon("i-ext") : ""}</button>`;
+    // le guide du site qui explique ce point, sauf si le bouton y mène déjà
+    const guide = b.guide && !(a && a.url === b.guide.url) ?
+      `<button class="linkish guide-link" data-uri="${esc(b.guide.url)}">${esc(nb(b.guide.title))}${icon("i-ext")}</button>` : "";
+    const mark = b.state === "warn" ? icon("i-warning") : b.state === "ok" ? icon("i-check") : icon("i-info");
+    return `<div class="row bilan-row ${b.state}"><div class="bilan-mark">${mark}</div>
+      <div class="row-main"><div class="row-title">${esc(nb(b.title))}</div><div class="row-desc">${esc(nb(b.detail))}</div>${guide}</div>
+      <div class="reading">${esc(b.reading || "")}</div><div class="row-side">${btn}</div></div>`;
+  };
+  const groups = [];
+  for (const b of S.bilan) {
+    let g = groups.find((x) => x.name === b.group);
+    if (!g) groups.push(g = { name: b.group || "Bilan", items: [] });
+    g.items.push(b);
+  }
+  return head + summary + groups.map((g) => {
+    const n = g.items.filter((b) => b.state === "warn").length;
+    return `<div class="section-title">${esc(g.name)}${n ? `<span class="todo">${n} à corriger</span>` : ""}</div>
+      <div class="group">${g.items.map(row).join("")}</div>`;
+  }).join("") + `<p class="hint">Le bilan reprend les vérifications des guides de helloptimizer.fr. Il ne fait que lire : rien ne
+    change tant que vous ne cliquez pas sur une correction. Le test réseau échange 20 pings avec votre box, sans passer par Internet.</p>`;
+}
+
+/* une case par point mesuré, dans l'ordre du relevé */
+function strip() {
+  return `<span class="bank big" aria-hidden="true">${S.bilan.map((b) => `<i class="${b.state === "ok" ? "on" : b.state}"></i>`).join("")}</span>`;
 }
 
 /* ---------------------------------------------------------------- catégories de réglages */
@@ -300,10 +375,10 @@ function rowTweak(t) {
   return `<div class="item"><div class="row"><div class="row-main">
       <div class="row-title">${esc(nb(t.name))}${t.recommended ? `<span class="pill">Recommandé</span>` : ""}</div>
       <div class="row-desc">${esc(nb(t.description))}</div>
-      <div class="row-meta">${meta.join("")}</div></div>
+      <div class="row-meta">${t.details[0] ? `<code class="tag" title="${esc(t.details[0].key)}">${esc(t.details[0].name)} = ${esc(String(t.details[0].value).replace(/ \(0x[0-9a-f]+\)$/i, ""))}${t.details.length > 1 ? ` +${t.details.length - 1}` : ""}</code>` : ""}${meta.join("")}</div></div>
     <div class="row-side">${lock ? `<span class="lock" title="Droits administrateur requis">${icon("i-lock")}</span>` : ""}
       <button class="switch${on ? " on" : ""}${busy ? " busy" : ""}" role="switch" aria-checked="${on}" aria-label="${esc(t.name)}"
-        data-tweak="${t.id}" ${disabled ? "disabled" : ""} title="${lock ? "Droits administrateur requis" : on ? "Désactiver" : "Activer"}"><i></i></button></div></div>
+        data-tweak="${t.id}" ${disabled ? "disabled" : ""} title="${lock ? "Droits administrateur requis" : on ? "Désactiver" : "Activer"}"><i></i><span>I</span><span>O</span></button></div></div>
     ${details}</div>`;
 }
 
@@ -328,7 +403,7 @@ function pageStartup() {
         <div class="row-desc" title="${esc(item.command)}">${esc(who || "Éditeur inconnu")}</div></div>
       <div class="row-side">${lock ? `<span class="lock" title="Droits administrateur requis">${icon("i-lock")}</span>` : ""}
         <button class="switch${item.enabled ? " on" : ""}${busy ? " busy" : ""}" role="switch" aria-checked="${item.enabled}"
-          aria-label="${esc(item.display)}" data-startup="${esc(item.id)}" ${lock ? "disabled" : ""}><i></i></button></div></div>`;
+          aria-label="${esc(item.display)}" data-startup="${esc(item.id)}" ${lock ? "disabled" : ""}><i></i><span>I</span><span>O</span></button></div></div>`;
   }).join("")}</div>`;
   html +=
     `<p class="hint">C'est le même réglage que l'onglet Démarrage du Gestionnaire des tâches : les deux restent synchronisés.</p>`;
@@ -387,7 +462,7 @@ function pageBackup() {
       <div class="row-title">Point de restauration système</div>
       <div class="row-desc">Créé avant la première modification de chaque session. Windows en accepte un par 24 heures.</div></div>
     <div class="row-side"><button class="switch${S.restorePoint.enabled ? " on" : ""}" role="switch" aria-checked="${S.restorePoint.enabled}"
-      data-action="rp" ${S.admin ? "" : "disabled"}><i></i></button></div></div></div>`;
+      data-action="rp" ${S.admin ? "" : "disabled"}><i></i><span>I</span><span>O</span></button></div></div></div>`;
   if (b && b.legacy) {
     html += `<div class="section-title">Anciens réglages</div><div class="banner warn">${icon("i-warning")}<div class="text">
       <b>${b.legacy} valeur${plural(b.legacy)} d'anciens réglages</b><span>Écrites par une version précédente de RegTweaker, ces valeurs ne correspondent plus à aucun réglage proposé.</span></div>
@@ -410,7 +485,7 @@ function pageBackup() {
 /* ================================================================ actions */
 function onPageClick(ev) {
   const el = ev.target.closest(
-    "[data-tweak],[data-startup],[data-clean],[data-go],[data-details],[data-adv],[data-action]");
+    "[data-tweak],[data-startup],[data-clean],[data-go],[data-details],[data-adv],[data-action],[data-fix],[data-uri]");
   if (!el || el.disabled) return;
   if (el.dataset.tweak) return toggleTweak(el.dataset.tweak);
   if (el.dataset.startup) return toggleStartup(el.dataset.startup);
@@ -419,6 +494,11 @@ function onPageClick(ev) {
     S.cleanResult = null;
     return render();
   }
+  if (el.dataset.fix) return fixBilan([el.dataset.fix]);
+  if (el.dataset.uri) return api().open_uri(el.dataset.uri);
+  if (el.dataset.open) { S.openDetails.add(el.dataset.open);
+    const cat = S.cats.find((c) => c.id === el.dataset.go);
+    if (cat && S.byId[el.dataset.open]?.advanced) S.openAdvanced.add(cat.id); }
   if (el.dataset.go) return go(el.dataset.go);
   if (el.dataset.details) {
     const id = el.dataset.details;
@@ -444,6 +524,10 @@ function onPageClick(ev) {
     rp: toggleRestorePoint,
     legacy: undoLegacy,
     "undo-all": undoAll,
+    "fix-all": () => fixBilan(S.bilan.filter((b) => b.state === "warn" && b.fix).map((b) => b.fix)),
+    "bilan-refresh": () => { S.bilan = null;
+      render();
+      api().bilan(); },
     clean: runCleanup,
     rescan: () => { S.cleanScanning = true;
       S.cleanup = {};
@@ -453,6 +537,11 @@ function onPageClick(ev) {
   };
   const action = actions[el.dataset.action];
   if (action) action();
+}
+
+function fixBilan(ids) {
+  if (!ids.length || !S.admin) return;
+  api().fix(ids);
 }
 
 function toggleTweak(id) {
