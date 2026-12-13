@@ -41,6 +41,10 @@ POWER = HKLM + r"\SYSTEM\CurrentControlSet\Control\Power"
 MM = HKLM + r"\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"
 CLASSIC_MENU = HKCU + r"\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}"
 NET_CLASS_KEY = HKLM + r"\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}"
+# Stratégies de Microsoft pour les fonctions IA (modèle WindowsCopilot.admx et page « Manage Notepad »)
+WINDOWS_AI = POL_LM + r"\Windows\WindowsAI"
+PAINT_POLICY = HKLM + r"\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint"
+NOTEPAD_POLICY = HKLM + r"\SOFTWARE\Policies\WindowsNotepad"
 
 CATEGORIES = [
     {
@@ -48,6 +52,12 @@ CATEGORIES = [
         "name": "Publicités & confidentialité",
         "icon": "i-privacy",
         "subtitle": "Moins de publicités, de sollicitations et de données envoyées à Microsoft.",
+    },
+    {
+        "id": "ai",
+        "name": "IA de Windows",
+        "icon": "i-ai",
+        "subtitle": "Recall, Click to Do et les fonctions IA du Bloc-notes et de Paint, avec les stratégies de Microsoft.",
     },
     {
         "id": "desktop",
@@ -153,6 +163,16 @@ def _hotkey_off(key, name, fallback: int):
     return text(key, name, str(flags & ~0x4), str(fallback))
 
 
+def _edition() -> str:
+    """Édition de Windows lue dans le registre : Core… = Famille, Professional, Enterprise, Education…"""
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", 0,
+                            winreg.KEY_QUERY_VALUE | WOW64) as key:
+            return str(winreg.QueryValueEx(key, "EditionID")[0])
+    except OSError:
+        return ""
+
+
 def _hiberfil_size():
     path = os.path.join((os.environ.get("SystemDrive") or "C:") + "\\", "hiberfil.sys")
     try:
@@ -164,6 +184,10 @@ def _hiberfil_size():
 # ---------------------------------------------------------------- catalogue
 def build_catalog(build: int) -> list:
     win11 = build >= 22000
+    # Microsoft documente les stratégies de Recall et de Click to Do pour Professionnel, Entreprise et Éducation.
+    famille = _edition().lower().startswith("core")
+    hors_famille = (" Microsoft documente ce réglage pour les éditions Professionnel, Entreprise et Éducation, "
+                    "pas pour Famille.") if famille else ""
     adapters = detect_physical_adapters()
     hiber = _hiberfil_size()
     hiber_text = (
@@ -274,6 +298,58 @@ def build_catalog(build: int) -> list:
                 dword(POL_LM + r"\Windows\System", "EnableActivityFeed", 0),
             ],
             restart=SESSION,
+        ),
+        # ============================================================ IA de Windows
+        Tweak(
+            "recall",
+            "ai",
+            "Retirer Recall",
+            "Une fois activé, Recall enregistre des captures de l'écran à intervalles réguliers pour les retrouver "
+            "ensuite. Windows le retire et supprime les captures déjà enregistrées.",
+            [
+                dword(WINDOWS_AI, "AllowRecallEnablement", 0),
+                dword(WINDOWS_AI, "DisableAIDataAnalysis", 1),
+            ],
+            restart=REBOOT,
+            note="Recall n'existe que sur les PC Copilot+." + hors_famille,
+            available=build >= 26100,
+        ),
+        Tweak(
+            "click_to_do",
+            "ai",
+            "Désactiver Click to Do",
+            "Click to Do analyse l'écran pour proposer des actions sur le texte et les images (touche Windows + Q). "
+            "Windows retire la fonction et ses raccourcis.",
+            [dword(WINDOWS_AI, "DisableClickToDo", 1)],
+            restart=REBOOT,
+            note="Click to Do n'existe que sur les PC Copilot+. Celui qui s'ouvre dans Recall ne change pas."
+            + hors_famille,
+            available=build >= 26100,
+        ),
+        Tweak(
+            "notepad_ai",
+            "ai",
+            "Bloc-notes sans IA",
+            "Retire du Bloc-notes les fonctions IA de Copilot, qui reformulent ou raccourcissent le texte.",
+            [dword(NOTEPAD_POLICY, "DisableAIFeatures", 1)],
+            when="Au prochain lancement du Bloc-notes",
+            note="Vaut pour tous les comptes du PC.",
+            available=build >= 22621,
+        ),
+        Tweak(
+            "paint_ai",
+            "ai",
+            "Paint sans IA générative",
+            "Retire de Paint le Cocréateur, le Remplissage génératif et le Créateur d'image.",
+            [
+                dword(PAINT_POLICY, "DisableCocreator", 1),
+                dword(PAINT_POLICY, "DisableGenerativeFill", 1),
+                dword(PAINT_POLICY, "DisableImageCreator", 1),
+            ],
+            when="Au prochain lancement de Paint",
+            note="Le Cocréateur et le Remplissage génératif n'existent que sur les PC Copilot+. Les autres outils "
+            "de Paint ne changent pas.",
+            available=build >= 22621,
         ),
         # ============================================================ Bureau & Explorateur
         Tweak(

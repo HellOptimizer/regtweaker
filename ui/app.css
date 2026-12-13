@@ -1470,6 +1470,11 @@ svg {
   background: var(--hover);
 }
 
+/* nombre impair de pages : la dernière prend toute la largeur, sans case vide */
+.circuit:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
 .circuit-name {
   display: flex;
   align-items: center;

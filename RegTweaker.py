@@ -240,7 +240,7 @@ class Controller:
             "windows": windows_label(self.build),
             "build": self.build,
             "theme": "light" if light_theme() else "dark",
-            "categories": CATEGORIES,
+            "categories": [c for c in CATEGORIES if any(t.category == c["id"] for t in self.catalog)],
             "tweaks": [self.tweak_public(t) for t in self.catalog],
             "statuses": self.statuses,
             "backup": self.backup_info() if self.backup.data else None,
