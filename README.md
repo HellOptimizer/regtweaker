@@ -1,81 +1,88 @@
-# RegTweaker 3.0 — HellOptimizer.fr
+# RegTweaker
 
-RegTweaker propose des réglages Windows simples, sauvegardés et réversibles, pour Windows 10 et 11, un **bilan de performance** qui mesure ce qui freine réellement le PC, et deux outils du quotidien : les applications au démarrage et le nettoyage de disque.
+RegTweaker rassemble les réglages Windows que je conseille dans les guides de [helloptimizer.fr](https://helloptimizer.fr), avec une règle simple : tout ce qu’il change, il sait le défaire. Il marche sous Windows 10 et 11.
 
-- Page publique : https://helloptimizer.fr/download/regtweaker
-- Fiche détaillée : https://helloptimizer.fr/software/pack-details-3
-- Version publiée : [Release v3.1.0](https://github.com/HellOptimizer/regtweaker/releases/tag/v3.1.0), exécutable identique à celui du site (voir `VERIFIER.md`)
+![RegTweaker 3.1.0, l’accueil](docs/accueil.webp)
 
-## Utilisation
+*L’accueil sur mon PC : 32 réglages en marche sur 33.*
 
-| Méthode | Commande |
-|---|---|
-| Exécutable (recommandé) | `RegTweaker-3.1.0.exe` téléchargé sur le site, ou `dist\RegTweaker.exe` après `python build.py` : il demande lui-même les droits administrateur |
-| Depuis les sources | `python RegTweaker.py` (relance automatique en administrateur) |
-| Sans élévation | `python RegTweaker.py --no-elevate` (mode limité : les réglages du système sont verrouillés) |
-| Outils de développement | `python RegTweaker.py --no-elevate --debug` |
+## Télécharger
 
-- **Accueil** : l'état du PC et un bouton **Activer les recommandations**. Les 14 réglages recommandés conviennent à tous les PC, portables compris.
-- **Bilan de performance** : les vérifications mesurables des guides de helloptimizer.fr, jusqu'à 26 points en cinq thèmes. Chaque ligne affiche la valeur relevée et le guide qui l'explique. Le test réseau échange 20 pings avec la box, sans passer par Internet. Le bilan ne fait que lire ; chaque correction proposée (**Corriger**, **Tout corriger**) est sauvegardée et annulable, y compris le passage au mode d'alimentation **Performances optimales**.
-  - Processeur et mémoire : mode d'alimentation (y compris « Meilleures performances »), charge du processeur au repos, vitesse de la mémoire (XMP ou EXPO), mémoire disponible, mémoire virtuelle, intégrité de la mémoire.
-  - Carte graphique et écran : écran branché sur la carte graphique ou sur la carte mère, fréquence de l'écran, température et ralentissement thermique (NVIDIA), Resizable BAR, âge du pilote, planification GPU, optimisations des jeux fenêtrés.
-  - Windows et jeux : Mode Jeu, enregistrement de la Game Bar, Edge en arrière-plan, Secure Boot et TPM 2.0.
-  - Stockage et stabilité : place libre, type et état du disque système, applications au démarrage, mise à jour en attente, écrans bleus des 30 derniers jours.
-  - Réseau : Wi-Fi ou Ethernet, 20 pings vers la box (sans passer par Internet), économies d'énergie de la carte Ethernet, mise en veille de la carte réseau.
-- **Réglages** (4 pages) : chaque réglage est un interrupteur qui montre l'état réel du PC et **s'applique tout de suite**. Les réglages délicats sont repliés dans « Réglages avancés ».
-- **Applications au démarrage** : le même mécanisme que l'onglet Démarrage du Gestionnaire des tâches. Rien n'est supprimé.
-- **Nettoyage** : fichiers temporaires, rapports d'erreurs, cache des mises à jour et corbeille, avec la taille récupérable.
-- **Sauvegarde** : export `.reg`, point de restauration, **Tout annuler** et historique. **Exporter mes réglages** enregistre la liste des réglages en marche dans un fichier ; après une réinstallation de Windows ou sur un autre PC, **Importer** la relit, montre ce qui sera activé (les réglages avancés restent à cocher) et l'applique après un point de restauration.
-- **Demander de l'aide** (bas du bilan) : un rapport texte du PC (Windows, bilan, réglages en marche) à copier ou à enregistrer, à coller sur un forum ou sur Discord. Il ne contient ni le nom d'utilisateur ni le nom du PC.
-- **À propos** : version, licence, liens, et **Rechercher une mise à jour**. La recherche n'a lieu que sur demande : une requête à l'API publique de GitHub, sans rien envoyer sur le PC.
+Prenez l’exe de la [dernière Release](https://github.com/HellOptimizer/regtweaker/releases/latest) ou celui de la [page du site](https://helloptimizer.fr/download/regtweaker), c’est le même fichier. Il n’y a rien à installer : il se lance tel quel et demande les droits administrateur.
 
-L'interface se présente comme un tableau de commande : chaque réglage a son levier Marche/Arrêt et l'étiquette de la valeur écrite dans le registre, l'accueil montre un témoin par réglage, et le bilan affiche la valeur relevée (Hz, MT/s, %). Elle suit le thème clair ou sombre de Windows. Elle utilise Microsoft Edge WebView2, déjà intégré à Windows 10 et 11 à jour.
+L’exe n’est pas signé, donc SmartScreen affiche un avertissement au premier lancement (« Informations complémentaires », puis « Exécuter quand même »). Si vous voulez vérifier avant de le lancer, [VERIFIER.md](VERIFIER.md) explique comment le comparer aux sources de ce dépôt.
 
-## Fonctionnement d'un réglage
+L’interface s’affiche avec WebView2, déjà présent sur un Windows 10 ou 11 à jour. Elle suit le thème clair ou sombre de Windows.
 
-1. **Activer** : la valeur d'origine est sauvegardée, puis les nouvelles valeurs sont écrites.
-2. **Désactiver** : la valeur d'origine est rétablie. Si elle était déjà identique au réglage, RegTweaker rétablit la valeur par défaut de Windows.
-3. **Tout annuler** : chaque valeur sauvegardée revient à son état d'origine. Les clés créées par RegTweaker sont supprimées.
+## Ce qu’il fait
 
-Certains réglages agissent immédiatement : menus, souris, touches rémanentes, effets visuels, Explorateur. Les autres prennent effet après une reconnexion ou un redémarrage, et un bandeau le signale.
+Les 33 réglages sont rangés sur 4 pages : Publicités & confidentialité, Bureau & Explorateur, Performances et Jeux. Chacun est un interrupteur qui montre l’état réel du PC et s’applique tout de suite. Les plus délicats sont repliés dans « Réglages avancés ».
 
-## Architecture
+Sur l’accueil, **Activer les recommandations** met en marche les 14 réglages recommandés, ceux qui conviennent à tous les PC, portables compris. Les autres, c’est vous qui choisissez.
 
-| Élément | Rôle |
-|---|---|
-| `RegTweaker.py` | Contrôleur (file de travail unique pour les modifications) et API exposée à l'interface |
-| `rtcore/registry.py` | Accès natif au registre (`winreg`, vue 64 bits), nettoyage des clés créées |
-| `rtcore/catalog.py` | Les 33 réglages : valeurs, valeurs par défaut de Windows, prise d'effet, recommandés ou avancés |
-| `rtcore/backup.py` | Sauvegarde des valeurs d'origine (format v3, conversion automatique depuis v1 et v2), export `.reg` |
-| `rtcore/bilan.py` | Bilan de performance (lecture seule : `powercfg`, affichage, WMI, `nvidia-smi`, `tpmtool`, registre, ping de la box) et mode d'alimentation, avec retour au mode d'origine |
-| `rtcore/startup.py` | Applications au démarrage (`StartupApproved`, comme le Gestionnaire des tâches) |
-| `rtcore/cleanup.py` | Nettoyage de disque, avec garde-fous : aucun lien suivi, dossiers vérifiés, fichiers récents conservés |
-| `rtcore/system.py` | Droits, version de Windows, thème, point de restauration, application immédiate (`SystemParametersInfo`), presse-papiers |
-| `rtcore/partage.py` | Export et relecture des réglages en marche (fichier JSON), rapport texte pour demander de l'aide |
-| `rtcore/miseajour.py` | Recherche de mise à jour à la demande (dernière version publiée sur GitHub) |
-| `ui/` | Interface HTML/CSS/JS |
-| `tools/make_logo.py`, `assets/` | Logo « l'arborescence » (une clé du registre dont la branche se termine par un interrupteur) et icône multi-tailles |
-| `tools/apercu.py` | Aperçu de l'interface dans un navigateur, avec les données réelles du PC, sans rien modifier |
-| `tools/verify_release.py` | Vérifie que l'exe publié correspond à ces sources (voir `VERIFIER.md`) |
+Le **Bilan de performance** reprend les vérifications mesurables des guides du site : jusqu’à 26 points, en cinq thèmes. Chaque ligne donne la valeur relevée et le guide qui l’explique.
 
-Fichiers de l'utilisateur : `%APPDATA%\RegTweaker\startup_backup\` pour la sauvegarde et `%APPDATA%\RegTweaker\logs\` pour les journaux.
+- Processeur et mémoire : mode d’alimentation, charge du processeur au repos, vitesse de la mémoire (XMP ou EXPO), mémoire disponible, mémoire virtuelle, intégrité de la mémoire.
+- Carte graphique et écran : écran branché sur la carte graphique ou sur la carte mère, fréquence de l’écran, température et ralentissement thermique (NVIDIA), Resizable BAR, âge du pilote, planification GPU, optimisations des jeux fenêtrés.
+- Windows et jeux : Mode Jeu, enregistrement de la Game Bar, Edge en arrière-plan, Secure Boot et TPM 2.0.
+- Stockage et stabilité : place libre, type et état du disque système, applications au démarrage, mise à jour en attente, écrans bleus des 30 derniers jours.
+- Réseau : Wi-Fi ou Ethernet, 20 pings vers la box (sans passer par Internet), économies d’énergie de la carte Ethernet, mise en veille de la carte réseau.
 
-## Construire l'exécutable
+Le bilan ne fait que lire. Quand il propose une correction (**Corriger**, **Tout corriger**), elle est sauvegardée et annulable comme le reste, y compris le passage au mode d’alimentation **Performances optimales**.
+
+À côté, il y a trois outils du quotidien :
+
+- **Applications au démarrage**, avec le même mécanisme que l’onglet Démarrage du Gestionnaire des tâches. Rien n’est supprimé.
+- **Nettoyage** : fichiers temporaires, rapports d’erreurs, cache des mises à jour et corbeille, avec la taille que vous allez récupérer.
+- **Sauvegarde** : export `.reg`, point de restauration, **Tout annuler** et historique. **Exporter mes réglages** enregistre la liste de ce qui est en marche ; après une réinstallation de Windows ou sur un autre PC, **Importer** la relit, montre ce qui sera activé (les réglages avancés restent à cocher) et l’applique après un point de restauration.
+
+En bas du bilan, **Demander de l’aide** prépare un rapport texte du PC (Windows, bilan, réglages en marche) à coller sur un forum ou sur Discord. Il ne contient ni votre nom d’utilisateur ni le nom du PC.
+
+La page **À propos** propose **Rechercher une mise à jour**. Rien ne part tant que vous ne cliquez pas : c’est une requête à l’API publique de GitHub, et aucune information sur votre PC n’est envoyée.
+
+## Comment il annule
+
+1. Avant d’écrire quoi que ce soit, RegTweaker sauvegarde la valeur d’origine.
+2. Quand vous coupez un réglage, cette valeur revient. Si elle était déjà identique au réglage, c’est la valeur par défaut de Windows qui est remise.
+3. **Tout annuler** remet chaque valeur sauvegardée et supprime les clés que RegTweaker a créées.
+
+Certains réglages agissent immédiatement (menus, souris, touches rémanentes, effets visuels, Explorateur). Les autres demandent une reconnexion ou un redémarrage, et un bandeau vous le dit.
+
+La sauvegarde est rangée dans `%APPDATA%\RegTweaker\startup_backup\`, les journaux dans `%APPDATA%\RegTweaker\logs\`.
+
+## Lancer depuis les sources
+
+Il faut Python 3.9 ou plus récent, sous Windows :
 
 ```
 pip install -r requirements.txt
-python build.py
+python RegTweaker.py
 ```
 
-> L'exécutable n'est pas signé, donc SmartScreen avertit au premier lancement. Pour le signer, il faut un certificat de signature de code émis à votre nom (par exemple Certum Open Source) et la commande `signtool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 dist\RegTweaker.exe`.
+Il se relance tout seul en administrateur. Avec `--no-elevate`, il s’ouvre sans les droits et les réglages du système restent verrouillés ; `--debug` ajoute les outils de développement.
+
+Pour construire l’exe, `python build.py` le crée dans `dist\RegTweaker.exe`.
+
+## Où est quoi
+
+- `RegTweaker.py` : la fenêtre et la file de travail, qui passe les modifications une par une.
+- `rtcore/catalog.py` : les 33 réglages, avec leurs valeurs, la valeur par défaut de Windows et le moment où ils prennent effet.
+- `rtcore/registry.py` et `rtcore/backup.py` : l’écriture dans le registre (vue 64 bits), la sauvegarde des valeurs d’origine et l’export `.reg`.
+- `rtcore/bilan.py` : le bilan, en lecture seule (`powercfg`, WMI, `nvidia-smi`, `tpmtool`, registre, ping de la box).
+- `rtcore/startup.py` et `rtcore/cleanup.py` : le démarrage et le nettoyage. Le nettoyage ne suit aucun lien, vérifie chaque dossier et garde les fichiers récents.
+- `rtcore/partage.py`, `rtcore/miseajour.py` et `rtcore/system.py` : l’export et l’import, le rapport d’aide, la recherche de mise à jour, les droits et le thème.
+- `ui/` : l’interface, en HTML, CSS et JavaScript.
+- `tools/apercu.py` : ouvre l’interface dans un navigateur avec les vraies données du PC, sans rien modifier. C’est pratique pour retoucher l’interface.
+- `tools/verify_release.py` : la vérification décrite dans [VERIFIER.md](VERIFIER.md).
+
+## Un problème, une idée ?
+
+Ouvrez une issue ici, ou écrivez-moi depuis [helloptimizer.fr/contact](https://helloptimizer.fr/contact).
 
 ## Licence
 
-Code publié sous **licence MIT** (fichier `LICENSE`) : vous pouvez le lire, le compiler, le modifier et le réutiliser,
-y compris dans un projet commercial, à condition de conserver la mention de copyright. Le logiciel est fourni tel quel, sans garantie.
+MIT, voir [LICENSE](LICENSE). Vous pouvez lire le code, le modifier et le réutiliser, y compris dans un projet commercial, tant que la mention de copyright reste. Le logiciel est fourni tel quel, sans garantie.
 
-## Soutenir le projet
+## Soutenir
 
-Le logiciel est gratuit, sans publicité ni collecte de données. S’il vous rend service, vous pouvez soutenir
-son développement sur [Ko-fi](https://ko-fi.com/helloptimizer) (carte bancaire ou soutien mensuel)
-ou par [PayPal](https://paypal.me/HellOptimizerFR). Tout reste gratuit, avec ou sans don.
+RegTweaker est gratuit, sans publicité, et il ne collecte rien. S’il vous a rendu service, un don sur [Ko-fi](https://ko-fi.com/helloptimizer) (carte bancaire ou soutien mensuel) ou par [PayPal](https://paypal.me/HellOptimizerFR) m’aide à continuer. Avec ou sans don, tout reste gratuit.
