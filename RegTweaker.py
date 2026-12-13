@@ -25,8 +25,8 @@ import threading
 import webbrowser
 from datetime import datetime
 
-from rtcore import APP_NAME, APP_VERSION, SITE_URL
-from rtcore import bilan
+from rtcore import APP_NAME, APP_VERSION, DOWNLOAD_URL, REPO, SITE_URL, SUPPORT_URL
+from rtcore import bilan, miseajour, partage
 from rtcore.backup import BackupStore
 from rtcore.catalog import (
     Change,
@@ -60,6 +60,7 @@ from rtcore.registry import (
 from rtcore.startup import ApprovedRef, is_enabled, list_items, set_enabled
 from rtcore.system import (
     broadcast_setting_change,
+    copy_text,
     create_restore_point,
     format_size,
     is_admin,
@@ -139,6 +140,7 @@ class Controller:
         self.pending = {SESSION: set(), REBOOT: set()}
         self.restore_point = {"enabled": admin, "done": False}
         self.startup_items = {}
+        self.last_bilan = []
         self.legacy_count = 0
         self.started = False
         self.window = None
@@ -232,7 +234,7 @@ class Controller:
 
     def describe(self):
         return {
-            "app": {"name": APP_NAME, "version": APP_VERSION, "site": SITE_URL},
+            "app": {"name": APP_NAME, "version": APP_VERSION, "site": SITE_URL, "repo": REPO, "download": DOWNLOAD_URL},
             "admin": self.admin,
             "user": current_user(),
             "windows": windows_label(self.build),
@@ -451,6 +453,39 @@ class Controller:
                 self.progress(len(todo), len(todo), "Terminé")
         self.emit("result", action="recommended", ok=len(done), failed=len(failed), names=done)
 
+    def task_apply_selection(self, ids):
+        """Réglages lus dans un fichier exporté : seuls ceux qui ne sont pas déjà en marche sont activés."""
+        todo = [
+            self.by_id[i]
+            for i in ids
+            if i in self.by_id and self.statuses.get(i) != "on" and (self.admin or not self.by_id[i].hklm)
+        ]
+        done, failed = [], []
+        if todo:
+            with self.job("Activation des réglages importés…"):
+                self.ensure_restore_point()
+                for index, tweak in enumerate(todo, start=1):
+                    self.progress(index - 1, len(todo), tweak.name)
+                    errors = self._apply(tweak)
+                    self._after_change(tweak, errors, True, quiet=True)
+                    (failed if errors else done).append(tweak.name)
+                self.progress(len(todo), len(todo), "Terminé")
+        self.emit("result", action="import", ok=len(done), failed=len(failed), names=done)
+
+    def report_text(self):
+        startup = sum(1 for i in self.startup_items.values() if i.get("enabled")) if self.startup_items else None
+        return partage.report(
+            f"{APP_NAME} {APP_VERSION}",
+            windows_label(self.build),
+            self.build,
+            self.admin,
+            self.catalog,
+            self.statuses,
+            CATEGORIES,
+            self.last_bilan,
+            startup,
+        )
+
     def _restore_entries(self, entries, label):
         ok = fail = skipped = 0
         with self.job(label):
@@ -499,6 +534,7 @@ class Controller:
         except Exception as error:  # le bilan ne doit jamais faire tomber l'application
             self.log("warn", f"Bilan de performance incomplet : {error}")
             items = []
+        self.last_bilan = items
         self.emit("bilan", items=items)
 
     def _power_on(self):
@@ -687,7 +723,8 @@ class Api:
         return {"ok": True}
 
     def open_uri(self, uri):
-        if str(uri).startswith(("ms-settings:", "https://helloptimizer.fr/")):  # jamais d'adresse arbitraire
+        allowed = ("ms-settings:", "https://helloptimizer.fr/", f"https://github.com/{REPO}/")
+        if str(uri).startswith(allowed):  # jamais d'adresse arbitraire
             os.startfile(str(uri))
         return {"ok": True}
 
@@ -731,6 +768,95 @@ class Api:
             return {"ok": False, "error": str(error)}
         c.log("ok", f"{count} valeur(s) exportée(s) : {path}")
         return {"ok": True, "count": count, "path": path}
+
+    # ------------------------------------------------------------------ partage, mises à jour, soutien
+    def _file_dialog(self, kind, name, types):
+        import webview  # dépendance d'interface, importée à la demande
+
+        mode = webview.FileDialog.SAVE if kind == "save" else webview.FileDialog.OPEN
+        options = {"directory": os.path.expanduser("~\\Documents"), "file_types": types}
+        if kind == "save":
+            options["save_filename"] = name
+        result = self._c.window.create_file_dialog(mode, **options)
+        if not result:
+            return None
+        return result if isinstance(result, str) else result[0]
+
+    def export_selection(self):
+        c = self._c
+        data = partage.selection_data(c.catalog, c.statuses, f"{APP_NAME} {APP_VERSION}", windows_label(c.build))
+        if not data["reglages"]:
+            return {"ok": False, "error": "Aucun réglage n'est en marche : il n'y a rien à exporter."}
+        path = self._file_dialog("save", f"RegTweaker_reglages_{datetime.now():%Y-%m-%d}.json", ("Réglages RegTweaker (*.json)",))
+        if not path:
+            return {"ok": False, "cancelled": True}
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(data, handle, ensure_ascii=False, indent=2)
+        except OSError as error:
+            c.log("error", f"Export impossible : {error}")
+            return {"ok": False, "error": str(error)}
+        c.log("ok", f"{len(data['reglages'])} réglage(s) exporté(s) : {path}")
+        return {"ok": True, "count": len(data["reglages"]), "path": path}
+
+    def import_selection(self):
+        """Lit un fichier exporté et renvoie ce qu'il changerait ; rien n'est appliqué avant la confirmation."""
+        c = self._c
+        path = self._file_dialog("open", "", ("Réglages RegTweaker (*.json)", "Tous les fichiers (*.*)"))
+        if not path:
+            return {"ok": False, "cancelled": True}
+        try:
+            found, unknown = partage.read_selection(path, c.by_id)
+        except ValueError as error:
+            return {"ok": False, "error": str(error)}
+        todo = [i for i in found if c.statuses.get(i) != "on"]
+        locked = [i for i in todo if c.by_id[i].hklm and not c.admin]
+        return {
+            "ok": True,
+            "file": os.path.basename(path),
+            "total": len(found),
+            "todo": [i for i in todo if i not in locked],
+            "locked": locked,
+            "already": len(found) - len(todo),
+            "unknown": len(unknown),
+        }
+
+    def apply_selection(self, ids):
+        self._c.submit(self._c.task_apply_selection, [str(i) for i in (ids or [])])
+        return {"ok": True}
+
+    def copy_report(self):
+        text = self._c.report_text()
+        if not copy_text(text):
+            return {"ok": False, "error": "Le presse-papiers est occupé par une autre application : réessayez."}
+        return {"ok": True, "lines": text.count("\n") + 1}
+
+    def save_report(self):
+        c = self._c
+        path = self._file_dialog("save", f"RegTweaker_rapport_{datetime.now():%Y-%m-%d}.txt", ("Texte (*.txt)",))
+        if not path:
+            return {"ok": False, "cancelled": True}
+        if not path.lower().endswith(".txt"):
+            path += ".txt"
+        try:
+            with open(path, "w", encoding="utf-8-sig") as handle:  # BOM : le Bloc-notes affiche les accents
+                handle.write(c.report_text())
+        except OSError as error:
+            return {"ok": False, "error": str(error)}
+        c.log("ok", f"Rapport enregistré : {path}")
+        return {"ok": True, "path": path}
+
+    def check_update(self):
+        result = miseajour.check(REPO, APP_VERSION)
+        if result["ok"]:
+            self._c.log("info", f"Recherche de mise à jour : dernière version publiée {result['latest']}.")
+        return result
+
+    def open_support(self):
+        webbrowser.open(SUPPORT_URL)
+        return {"ok": True}
 
     def open_folder(self, which):
         c = self._c

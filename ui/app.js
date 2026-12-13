@@ -35,6 +35,9 @@ const S = {
   openAdvanced: new Set(),
   bilan: null,
   bilanTimer: 0,
+  app: {},
+  windows: "",
+  update: null,
 };
 
 /* ================================================================ démarrage */
@@ -55,6 +58,8 @@ async function boot() {
   S.lastSeq = S.history.reduce((m, e) => Math.max(m, e.seq || 0), 0);
   S.cleanupItems = st.cleanupItems;
   S.cleanupItems.forEach((i) => i.default && !i.locked && S.cleanSel.add(i.id));
+  S.app = st.app;
+  S.windows = `${st.windows} · build ${st.build}`;
   document.title = `${st.app.name} ${st.app.version}`;
   $("#brandSub").textContent = `${st.windows} · v${st.app.version}`;
   const pill = $("#adminPill");
@@ -65,6 +70,7 @@ async function boot() {
     pill.onclick = elevate;
   }
   $("#btnSite").onclick = () => api().open_site();
+  $("#btnSupport").onclick = () => api().open_support();
   $("#nav").addEventListener("click", (ev) => {
     const item = ev.target.closest("[data-page]");
     if (item) go(item.dataset.page);
@@ -180,6 +186,7 @@ function render() {
     S.page === "startup" ? pageStartup() :
     S.page === "cleanup" ? pageCleanup() :
     S.page === "backup" ? pageBackup() :
+    S.page === "about" ? pageAbout() :
     pageHome();
   $("#page").innerHTML = banners() + body;
 }
@@ -194,7 +201,7 @@ function renderNav() {
   items.push(["§", "Outils"], ["startup", "Applications au démarrage", "i-rocket", ""], ["cleanup", "Nettoyage",
       "i-broom", ""
     ],
-    ["backup", "Sauvegarde", "i-shield", ""]);
+    ["backup", "Sauvegarde", "i-shield", ""], ["about", "À propos", "i-info", ""]);
   $("#nav").innerHTML = items.map(([id, name, ic, extra]) => id === "§" ?
     `<div class="nav-section">${esc(name)}</div>` :
     `<button class="nav-item${S.page === id ? " active" : ""}" data-page="${id}">${icon(ic)}<span class="label">${esc(name)}</span>${extra || ""}</button>`
@@ -327,7 +334,12 @@ function pageBilan() {
     const n = g.items.filter((b) => b.state === "warn").length;
     return `<div class="section-title">${esc(g.name)}${n ? `<span class="todo">${n} à corriger</span>` : ""}</div>
       <div class="group">${g.items.map(row).join("")}</div>`;
-  }).join("") + `<p class="hint">Le bilan reprend les vérifications des guides de helloptimizer.fr. Il ne fait que lire : rien ne
+  }).join("") + `<div class="section-title">Demander de l'aide</div><div class="group"><div class="row"><div class="row-main">
+      <div class="row-title">Rapport de ce PC</div>
+      <div class="row-desc">Le bilan et les réglages en marche, en texte, à coller sur le Discord ou dans une demande d'assistance. Il ne contient ni nom d'utilisateur ni nom de PC.</div></div>
+      <div class="row-side"><button class="btn small primary" data-action="report-copy">${icon("i-copy")}Copier</button>
+      <button class="btn small ghost" data-action="report-save">Enregistrer (.txt)</button></div></div></div>
+    <p class="hint">Le bilan reprend les vérifications des guides de helloptimizer.fr. Il ne fait que lire : rien ne
     change tant que vous ne cliquez pas sur une correction. Le test réseau échange 20 pings avec votre box, sans passer par Internet.</p>`;
 }
 
@@ -468,6 +480,12 @@ function pageBackup() {
       <b>${b.legacy} valeur${plural(b.legacy)} d'anciens réglages</b><span>Écrites par une version précédente de RegTweaker, ces valeurs ne correspondent plus à aucun réglage proposé.</span></div>
       <div class="actions"><button class="btn small primary" data-action="legacy">Les annuler</button></div></div>`;
   }
+  const onCount = S.tweaks.filter(isOn).length;
+  html += `<div class="section-title">Réinstallation ou autre PC</div><div class="group"><div class="row"><div class="row-main">
+      <div class="row-title">Mes réglages dans un fichier</div>
+      <div class="row-desc">Exportez la liste des ${onCount} réglage${plural(onCount)} en marche. Après une réinstallation de Windows, ou sur un autre PC, importez le fichier pour tout remettre en une fois.</div></div>
+    <div class="row-side"><button class="btn small secondary" data-action="sel-export" ${onCount ? "" : "disabled"}>${icon("i-download")}Exporter</button>
+      <button class="btn small ghost" data-action="sel-import">${icon("i-upload")}Importer</button></div></div></div>`;
   html +=
     `<div class="section-title">Annuler</div><div class="group"><div class="row"><div class="row-main">
       <div class="row-title">Annuler toutes les modifications</div>
@@ -480,6 +498,70 @@ function pageBackup() {
       `<div class="row"><time>${esc(e.time)}</time><span class="${esc(e.level)}">${esc(e.text)}</span></div>`).join("")
       : `<div class="empty">Aucune action pour le moment.</div>`}</div>`;
   return html;
+}
+
+/* ---------------------------------------------------------------- à propos, mises à jour, soutien */
+function updateBlock() {
+  const u = S.update;
+  const date = (iso) => iso ? new Date(iso + "T12:00:00").toLocaleDateString("fr-FR", { day: "numeric", month: "long",
+    year: "numeric" }) : "";
+  let title = "Mises à jour",
+    text = "RegTweaker ne se connecte à Internet que si vous le demandez : la recherche interroge GitHub, sans rien envoyer sur votre PC.",
+    actions = `<button class="btn secondary" data-action="update-check">${icon("i-refresh")}Rechercher une mise à jour</button>`,
+    tone = "";
+  if (u && u.checking) {
+    title = "Recherche en cours…";
+    text = "Interrogation de GitHub.";
+    actions = `<span class="spin"></span>`;
+  } else if (u && !u.ok) {
+    title = "Recherche impossible";
+    text = u.error;
+    tone = " failed";
+    actions = `<button class="btn secondary" data-action="update-check">${icon("i-refresh")}Réessayer</button>`;
+  } else if (u && u.newer) {
+    title = `La version ${u.latest} est disponible`;
+    text = `Publiée le ${date(u.date)}. Vous utilisez la version ${S.app.version}. Téléchargez-la sur helloptimizer.fr : vos réglages et votre sauvegarde sont conservés.`;
+    tone = " newer";
+    actions = `<button class="btn primary" data-action="update-get">${icon("i-download")}Télécharger</button>
+      ${u.release ? `<button class="btn ghost" data-action="update-notes">Nouveautés${icon("i-ext")}</button>` : ""}`;
+  } else if (u && u.ok) {
+    title = "Vous avez la dernière version";
+    text = u.latest === S.app.version && u.date ? `RegTweaker ${S.app.version}, publiée le ${date(u.date)}.` :
+      `RegTweaker ${S.app.version}. Dernière version publiée sur GitHub : ${u.latest}.`;
+    actions = `<button class="btn ghost" data-action="update-check">${icon("i-refresh")}Vérifier à nouveau</button>`;
+  }
+  return `<div class="board-msg update${tone}"><div><h2>${esc(title)}</h2><p>${esc(nb(text))}</p></div><div class="actions">${actions}</div></div>`;
+}
+
+function pageAbout() {
+  const a = S.app;
+  const links = [
+    ["Page de RegTweaker", "Téléchargement, empreintes SHA-256 et historique des versions.", a.download],
+    ["Code source et versions publiées", "Sur GitHub, sous licence MIT : vérifiez ce que fait chaque réglage.", `https://github.com/${a.repo}/`],
+    ["Assistance", "Une question, un souci après un réglage : écrivez-nous depuis le site.", "https://helloptimizer.fr/support"],
+  ];
+  return `<div class="page-head"><span class="plate">Plaque signalétique</span><h1>À propos de RegTweaker</h1>
+      <p>Réglages Windows simples, sauvegardés et réversibles, par Hell Optimizer.</p></div>
+    <section class="board about">
+      <div class="about-id"><img src="logo.png" alt=""><dl>
+        <div><dt>Version</dt><dd>${esc(a.version)}</dd></div>
+        <div><dt>Système</dt><dd>${esc(S.windows)}</dd></div>
+        <div><dt>Licence</dt><dd>MIT, code ouvert</dd></div>
+        <div><dt>Prix</dt><dd>Gratuit, sans publicité</dd></div>
+      </dl></div>
+      ${updateBlock()}
+    </section>
+    <div class="section-title">Soutenir</div>
+    <section class="support-card"><div class="support-mark">${icon("i-heart")}</div>
+      <div class="support-text"><h2>RegTweaker est gratuit et le restera</h2>
+        <p>${esc(nb("Pas de publicité, pas de version payante, aucune donnée collectée. RegTweaker est développé par une seule personne, comme les guides de helloptimizer.fr. S'il vous a fait gagner du temps, un don, même petit, aide à continuer."))}</p>
+        <div class="actions"><button class="btn primary" data-action="support">${icon("i-heart")}Faire un don</button>
+          <span class="support-ways">PayPal, carte bancaire ou soutien mensuel, sur helloptimizer.fr</span></div></div>
+    </section>
+    <div class="section-title">Liens</div>
+    <div class="group">${links.map(([title, desc, url]) => `<button class="row clickable" data-uri="${esc(url)}">
+      <div class="row-main"><div class="row-title">${esc(title)}</div><div class="row-desc">${esc(nb(desc))}</div></div>
+      <div class="row-side">${icon("i-ext", "go")}</div></button>`).join("")}</div>`;
 }
 
 /* ================================================================ actions */
@@ -519,6 +601,14 @@ function onPageClick(ev) {
     dismiss: () => { S.dismissed = `${S.pending.reboot}:${S.pending.session}`;
       render(); },
     export: exportBackup,
+    "sel-export": exportSelection,
+    "sel-import": importSelection,
+    "report-copy": copyReport,
+    "report-save": saveReport,
+    "update-check": checkUpdate,
+    "update-get": () => api().open_uri(S.app.download),
+    "update-notes": () => S.update && S.update.release && api().open_uri(S.update.release),
+    support: () => api().open_support(),
     folder: () => api().open_folder("backup"),
     logs: () => api().open_folder("logs"),
     rp: toggleRestorePoint,
@@ -687,6 +777,68 @@ async function exportBackup() {
   else if (!res.cancelled) toast(res.error, "error");
 }
 
+/* ---------------------------------------------------------------- réglages dans un fichier, rapport */
+async function exportSelection() {
+  const res = await api().export_selection();
+  if (res.ok) toast(`${res.count} réglage${plural(res.count)} exporté${plural(res.count)}. Gardez le fichier pour votre prochaine installation de Windows.`);
+  else if (!res.cancelled) toast(res.error, "error");
+}
+
+async function importSelection() {
+  const res = await api().import_selection();
+  if (!res.ok) {
+    if (!res.cancelled) toast(res.error, "error");
+    return;
+  }
+  const todo = res.todo.map((id) => S.byId[id]).filter(Boolean);
+  const basic = todo.filter((t) => !t.advanced);
+  const advanced = todo.filter((t) => t.advanced);
+  const notes = [];
+  if (res.already) notes.push(`${res.already} déjà en marche`);
+  if (res.locked.length) notes.push(`${res.locked.length} demande${plural(res.locked.length, "nt")} les droits administrateur`);
+  if (res.unknown) notes.push(`${res.unknown} inconnu${plural(res.unknown)} de cette version`);
+  const noteLine = notes.length ? `<p class="modal-note">Laissés de côté : ${esc(notes.join(" · "))}.</p>` : "";
+  if (!todo.length) {
+    await modal({ icon: "i-check", title: "Rien à activer",
+      body: `<p>Les réglages de « ${esc(res.file)} » sont déjà en marche sur ce PC.</p>${noteLine}`,
+      actions: [["ok", "Fermer", "primary"]] });
+    return;
+  }
+  const list = (items) => `<ul>${items.map((t) => `<li>${esc(nb(t.name))}</li>`).join("")}</ul>`;
+  const adv = advanced.length ? `<label class="opt-check"><input type="checkbox" id="importAdvanced">
+      <span>Activer aussi ${advanced.length > 1 ? `les ${advanced.length} réglages avancés` : "le réglage avancé"} :
+      ${esc(advanced.map((t) => nb(t.name)).join(", "))}. Lisez leur description avant de les activer.</span></label>` : "";
+  const choice = await modal({
+    icon: "i-upload",
+    title: basic.length ? `Activer ${basic.length} réglage${plural(basic.length)} ?` : "Réglages avancés",
+    body: `<p>Lu dans « ${esc(res.file)} » :</p>${basic.length ? list(basic) : ""}${adv}${noteLine}
+      <p class="modal-note">Les valeurs d'origine sont sauvegardées avant toute modification.</p>`,
+    actions: [["cancel", "Annuler", "ghost"], ["ok", "Activer", "primary"]]
+  });
+  if (choice !== "ok") return;
+  const ids = basic.concat($("#importAdvanced")?.checked ? advanced : []).map((t) => t.id);
+  if (ids.length) api().apply_selection(ids);
+}
+
+async function copyReport() {
+  const res = await api().copy_report();
+  if (res.ok) toast("Rapport copié : collez-le avec Ctrl+V dans votre message.");
+  else toast(res.error, "error");
+}
+
+async function saveReport() {
+  const res = await api().save_report();
+  if (res.ok) toast("Rapport enregistré.");
+  else if (!res.cancelled) toast(res.error, "error");
+}
+
+async function checkUpdate() {
+  S.update = { checking: true };
+  render();
+  S.update = await api().check_update();
+  render();
+}
+
 async function elevate() {
   const res = await api().relaunch_admin();
   if (!res.ok) toast(res.error, "error");
@@ -712,6 +864,11 @@ function onJob(e) {
 function onResult(e) {
   if (e.action === "recommended") {
     if (e.ok) toast(`${e.ok} réglage${plural(e.ok)} activé${plural(e.ok)}.`);
+    if (e.failed) toast(
+      `${e.failed} réglage${plural(e.failed)} n'${e.failed > 1 ? "ont" : "a"} pas pu être activé${plural(e.failed)} : voir Sauvegarde › Historique.`,
+      "error");
+  } else if (e.action === "import") {
+    if (e.ok) toast(`${e.ok} réglage${plural(e.ok)} importé${plural(e.ok)} et activé${plural(e.ok)}.`);
     if (e.failed) toast(
       `${e.failed} réglage${plural(e.failed)} n'${e.failed > 1 ? "ont" : "a"} pas pu être activé${plural(e.failed)} : voir Sauvegarde › Historique.`,
       "error");

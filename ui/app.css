@@ -1846,3 +1846,182 @@ svg {
   width: 12px;
   height: 12px;
 }
+
+/* ---- 3.1 : soutien, plaque signalétique, mises à jour
+   Le bouton Soutenir est une plaque du rail, pas une alerte : filet, cœur au voyant, aucun aplat permanent. */
+.nav-foot {
+  flex-wrap: wrap;
+  row-gap: 12px;
+}
+
+.support-link {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 9px 10px 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 2px;
+  font: 600 13px/1 var(--head);
+  letter-spacing: .03em;
+  color: var(--text);
+  transition: border-color .125s, background .125s;
+}
+
+.support-link svg {
+  width: 15px;
+  height: 15px;
+  color: var(--accent-text);
+  fill: var(--accent-soft);
+}
+
+.support-link:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.support-link:hover svg {
+  fill: var(--accent);
+}
+
+.about-id {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 22px;
+  padding: 20px;
+}
+
+.about-id img {
+  width: 64px;
+  height: 64px;
+}
+
+.about-id dl {
+  display: grid;
+  grid-template-columns: .7fr 1.3fr 1fr 1.1fr;
+  gap: 1px;
+  margin: 0;
+  background: var(--line);
+  border: 1px solid var(--line);
+}
+
+.about-id dl div {
+  padding: 10px 12px;
+  background: var(--surface-2);
+}
+
+.about-id dt {
+  font: 600 11px/1 var(--head);
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.about-id dd {
+  margin: 7px 0 0;
+  font: 600 14px/1.25 var(--head);
+  font-variant-numeric: tabular-nums;
+}
+
+.board-msg.update.newer {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.board-msg.update.newer h2 {
+  color: var(--accent-text);
+}
+
+.board-msg.update.failed h2 {
+  color: var(--red);
+}
+
+.board-msg.update .spin {
+  margin-right: 6px;
+}
+
+.support-card {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 18px;
+  padding: 20px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.support-mark {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--line-2);
+  border-radius: 2px;
+  color: var(--accent-text);
+}
+
+.support-mark svg {
+  width: 22px;
+  height: 22px;
+  fill: var(--accent-soft);
+}
+
+.support-text h2 {
+  margin: 2px 0 6px;
+  font: 600 19px/1.2 var(--head);
+}
+
+.support-text p {
+  margin: 0 0 14px;
+  color: var(--muted);
+  max-width: 64ch;
+}
+
+.support-text .actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.support-ways {
+  font-size: 12.5px;
+  color: var(--faint);
+}
+
+button.row {
+  width: 100%;
+  text-align: left;
+}
+
+.row.clickable .go {
+  color: var(--faint);
+}
+
+.modal-note {
+  margin: 12px 0 0;
+  font-size: 13px;
+}
+
+.opt-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 2px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.opt-check input {
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+
+@media (max-width: 860px) {
+  .about-id dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

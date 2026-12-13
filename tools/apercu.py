@@ -48,6 +48,17 @@ window.pywebview = {api: {
   apply_recommended: async () => ({ok: true}), undo_all: async () => ({ok: true}), refresh_startup: async () => ({ok: true}),
   set_startup: async () => ({ok: true}), scan_cleanup: async () => ({ok: true}), clean: async () => ({ok: true}),
   set_restore_point: async (e) => ({enabled: e}), open_site: async () => {}, open_uri: async () => {}, open_folder: async () => {},
+  open_support: async () => ({ok: true}),
+  copy_report: async () => ({ok: true, lines: 40}), save_report: async () => ({ok: false, cancelled: true}),
+  export_selection: async () => ({ok: true, count: Object.values(statuses).filter((s) => s === "on").length, path: "aperçu"}),
+  import_selection: async () => ({ok: true, file: "RegTweaker_reglages.json", total: 6, already: 2, unknown: 1, locked: [],
+    todo: SNAP.describe.tweaks.filter((t) => statuses[t.id] !== "on").slice(0, 3).map((t) => t.id)
+      .concat(SNAP.describe.tweaks.filter((t) => t.advanced && statuses[t.id] !== "on").slice(0, 1).map((t) => t.id))}),
+  apply_selection: async (ids) => { ids.forEach((id) => { statuses[id] = "on"; queue.push({kind: "tweak", id, status: "on"}); });
+    queue.push({kind: "result", action: "import", ok: ids.length, failed: 0, names: []}); return {ok: true}; },
+  check_update: async () => new Promise((ok) => setTimeout(() => ok(location.hash === "#maj" ?
+    {ok: true, current: "3.1.0", latest: "3.2.0", newer: true, date: "2027-01-15", release: "https://github.com/HellOptimizer/regtweaker/releases"} :
+    {ok: true, current: "3.1.0", latest: "3.1.0", newer: false, date: "2026-11-30", release: ""}), 700)),
 }};
 addEventListener("DOMContentLoaded", () => dispatchEvent(new Event("pywebviewready")));
 </script>""" % json.dumps(snapshot, ensure_ascii=False).replace("</", "<\\/")

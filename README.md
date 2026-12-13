@@ -4,13 +4,13 @@ RegTweaker propose des réglages Windows simples, sauvegardés et réversibles, 
 
 - Page publique : https://helloptimizer.fr/download/regtweaker
 - Fiche détaillée : https://helloptimizer.fr/software/pack-details-3
-- Version publiée : [Release v3.0.0](https://github.com/HellOptimizer/regtweaker/releases/tag/v3.0.0), exécutable identique à celui du site (voir `VERIFIER.md`)
+- Version publiée : [Release v3.1.0](https://github.com/HellOptimizer/regtweaker/releases/tag/v3.1.0), exécutable identique à celui du site (voir `VERIFIER.md`)
 
 ## Utilisation
 
 | Méthode | Commande |
 |---|---|
-| Exécutable (recommandé) | `RegTweaker-3.0.0.exe` téléchargé sur le site, ou `dist\RegTweaker.exe` après `python build.py` : il demande lui-même les droits administrateur |
+| Exécutable (recommandé) | `RegTweaker-3.1.0.exe` téléchargé sur le site, ou `dist\RegTweaker.exe` après `python build.py` : il demande lui-même les droits administrateur |
 | Depuis les sources | `python RegTweaker.py` (relance automatique en administrateur) |
 | Sans élévation | `python RegTweaker.py --no-elevate` (mode limité : les réglages du système sont verrouillés) |
 | Outils de développement | `python RegTweaker.py --no-elevate --debug` |
@@ -25,7 +25,9 @@ RegTweaker propose des réglages Windows simples, sauvegardés et réversibles, 
 - **Réglages** (4 pages) : chaque réglage est un interrupteur qui montre l'état réel du PC et **s'applique tout de suite**. Les réglages délicats sont repliés dans « Réglages avancés ».
 - **Applications au démarrage** : le même mécanisme que l'onglet Démarrage du Gestionnaire des tâches. Rien n'est supprimé.
 - **Nettoyage** : fichiers temporaires, rapports d'erreurs, cache des mises à jour et corbeille, avec la taille récupérable.
-- **Sauvegarde** : export `.reg`, point de restauration, **Tout annuler** et historique.
+- **Sauvegarde** : export `.reg`, point de restauration, **Tout annuler** et historique. **Exporter mes réglages** enregistre la liste des réglages en marche dans un fichier ; après une réinstallation de Windows ou sur un autre PC, **Importer** la relit, montre ce qui sera activé (les réglages avancés restent à cocher) et l'applique après un point de restauration.
+- **Demander de l'aide** (bas du bilan) : un rapport texte du PC (Windows, bilan, réglages en marche) à copier ou à enregistrer, à coller sur un forum ou sur Discord. Il ne contient ni le nom d'utilisateur ni le nom du PC.
+- **À propos** : version, licence, liens, et **Rechercher une mise à jour**. La recherche n'a lieu que sur demande : une requête à l'API publique de GitHub, sans rien envoyer sur le PC.
 
 L'interface se présente comme un tableau de commande : chaque réglage a son levier Marche/Arrêt et l'étiquette de la valeur écrite dans le registre, l'accueil montre un témoin par réglage, et le bilan affiche la valeur relevée (Hz, MT/s, %). Elle suit le thème clair ou sombre de Windows. Elle utilise Microsoft Edge WebView2, déjà intégré à Windows 10 et 11 à jour.
 
@@ -48,7 +50,9 @@ Certains réglages agissent immédiatement : menus, souris, touches rémanentes,
 | `rtcore/bilan.py` | Bilan de performance (lecture seule : `powercfg`, affichage, WMI, `nvidia-smi`, `tpmtool`, registre, ping de la box) et mode d'alimentation, avec retour au mode d'origine |
 | `rtcore/startup.py` | Applications au démarrage (`StartupApproved`, comme le Gestionnaire des tâches) |
 | `rtcore/cleanup.py` | Nettoyage de disque, avec garde-fous : aucun lien suivi, dossiers vérifiés, fichiers récents conservés |
-| `rtcore/system.py` | Droits, version de Windows, thème, point de restauration, application immédiate (`SystemParametersInfo`) |
+| `rtcore/system.py` | Droits, version de Windows, thème, point de restauration, application immédiate (`SystemParametersInfo`), presse-papiers |
+| `rtcore/partage.py` | Export et relecture des réglages en marche (fichier JSON), rapport texte pour demander de l'aide |
+| `rtcore/miseajour.py` | Recherche de mise à jour à la demande (dernière version publiée sur GitHub) |
 | `ui/` | Interface HTML/CSS/JS |
 | `tools/make_logo.py`, `assets/` | Logo « l'arborescence » (une clé du registre dont la branche se termine par un interrupteur) et icône multi-tailles |
 | `tools/apercu.py` | Aperçu de l'interface dans un navigateur, avec les données réelles du PC, sans rien modifier |
