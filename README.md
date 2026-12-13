@@ -2,7 +2,7 @@
 
 RegTweaker rassemble les réglages Windows que je conseille dans les guides de [helloptimizer.fr](https://helloptimizer.fr), avec une règle simple : tout ce qu’il change, il sait le défaire. Il marche sous Windows 10 et 11.
 
-![RegTweaker 3.2.0, l’accueil](docs/accueil.webp)
+![RegTweaker 3.2.1, l’accueil](docs/accueil.webp)
 
 *L’accueil sur mon PC : 36 réglages en marche sur 37.*
 
@@ -18,7 +18,7 @@ L’interface s’affiche avec WebView2, déjà présent sur un Windows 10 ou 11
 
 Les 37 réglages sont rangés sur 5 pages : Publicités & confidentialité, IA de Windows, Bureau & Explorateur, Performances et Jeux. Chacun est un interrupteur qui montre l’état réel du PC et s’applique tout de suite. Les plus délicats sont repliés dans « Réglages avancés ».
 
-La page **IA de Windows** applique les stratégies que Microsoft documente pour ses fonctions IA : **Retirer Recall** (Recall et les captures déjà enregistrées), **Désactiver Click to Do**, **Bloc-notes sans IA** et **Paint sans IA générative** (Cocréateur, Remplissage génératif, Créateur d’image). Recall et Click to Do n’existent que sur les PC Copilot+ et s’affichent à partir de Windows 11 24H2 ; les deux autres, à partir de Windows 11 22H2. Sous Windows 10, la page n’apparaît pas. Les valeurs viennent de ces pages de Microsoft : [WindowsAI Policy CSP](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowsai), [Manage Recall](https://learn.microsoft.com/windows/client-management/manage-recall), [Manage Click to Do](https://learn.microsoft.com/windows/client-management/manage-click-to-do) et [Manage Notepad](https://learn.microsoft.com/windows/client-management/manage-notepad).
+La page **IA de Windows** applique les stratégies que Microsoft documente pour ses fonctions IA : **Supprimer Retrouver (Recall)** (avec les instantanés déjà enregistrés), **Désactiver Actions par clic (Click to Do)**, **Bloc-notes sans IA** et **Paint sans IA générative** (Cocréateur, Remplissage génératif, Créateur d’image). Retrouver et Actions par clic sont les noms de Recall et de Click to Do dans Windows en français ; ils n’existent que sur les PC Copilot+ et s’affichent à partir de Windows 11 24H2 ; les deux autres, à partir de Windows 11 22H2. Sous Windows 10, la page n’apparaît pas. Les valeurs viennent de ces pages de Microsoft : [WindowsAI Policy CSP](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowsai), [Manage Recall](https://learn.microsoft.com/windows/client-management/manage-recall), [Manage Click to Do](https://learn.microsoft.com/windows/client-management/manage-click-to-do) et [Manage Notepad](https://learn.microsoft.com/windows/client-management/manage-notepad).
 
 Sur l’accueil, **Activer les recommandations** met en marche les 14 réglages recommandés, ceux qui conviennent à tous les PC, portables compris. Les autres, c’est vous qui choisissez.
 

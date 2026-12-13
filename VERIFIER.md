@@ -1,19 +1,19 @@
-# Vérifier que RegTweaker-3.2.0.exe correspond à ces sources
+# Vérifier que RegTweaker-3.2.1.exe correspond à ces sources
 
 L’exécutable publié sur https://helloptimizer.fr/download/regtweaker est construit par `build.py` (PyInstaller).
-Le même fichier est joint à la [Release v3.2.0](https://github.com/HellOptimizer/regtweaker/releases/tag/v3.2.0).
+Le même fichier est joint à la [Release v3.2.1](https://github.com/HellOptimizer/regtweaker/releases/tag/v3.2.1).
 PyInstaller ne produit pas un exe identique octet pour octet d’une compilation à l’autre, mais il embarque le code
 compilé de chaque fichier source. `tools/verify_release.py` l’extrait de l’exe publié et le compare au code
 compilé à partir des sources.
 
 ## Quelles sources utiliser
 
-L’exe publié correspond à l’étiquette `v3.2.0` de ce dépôt :
+L’exe publié correspond à l’étiquette `v3.2.1` de ce dépôt :
 
 ```
 git clone -c core.autocrlf=false https://github.com/HellOptimizer/regtweaker.git
 cd regtweaker
-git checkout v3.2.0
+git checkout v3.2.1
 ```
 
 L’option `-c core.autocrlf=false` compte sous Windows : par défaut, Git y convertit les fins de ligne
@@ -23,13 +23,13 @@ L’option `-c core.autocrlf=false` compte sous Windows : par défaut, Git y co
 L’archive « Source code » de la Release et l’archive des sources proposée sur https://helloptimizer.fr/code-source
 contiennent les mêmes sources.
 
-À la sortie de la version 3.2.0, l’étiquette `v3.2.0` et la branche `main` contiennent les mêmes sources.
+À la sortie de la version 3.2.1, l’étiquette `v3.2.1` et la branche `main` contiennent les mêmes sources.
 
 ## Lancer la vérification
 
 ```
 pip install "pyinstaller>=6"
-python tools/verify_release.py RegTweaker-3.2.0.exe .
+python tools/verify_release.py RegTweaker-3.2.1.exe .
 ```
 
 Prérequis : **Python 3.12** (le bytecode dépend de la version de Python). Le script compare :
@@ -39,7 +39,7 @@ Prérequis : **Python 3.12** (le bytecode dépend de la version de Python). Le 
 
 Résultat attendu : `15 éléments comparés : TOUS IDENTIQUES`.
 
-SHA-256 de l’exe publié : `bd36bebeb5ab73aa9ee7a315484f2474d58f28c72e9cc5963e47e1d5fab2a020`
+SHA-256 de l’exe publié : `0ac142aab7e7cc6d80de9c15dda4b90115e04e77700e4209311f29c6c3dc1dfb`
 
 ## Composants tiers présents dans l’exe
 

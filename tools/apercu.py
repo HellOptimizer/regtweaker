@@ -57,8 +57,8 @@ window.pywebview = {api: {
   apply_selection: async (ids) => { ids.forEach((id) => { statuses[id] = "on"; queue.push({kind: "tweak", id, status: "on"}); });
     queue.push({kind: "result", action: "import", ok: ids.length, failed: 0, names: []}); return {ok: true}; },
   check_update: async () => new Promise((ok) => setTimeout(() => ok(location.hash === "#maj" ?
-    {ok: true, current: "3.2.0", latest: "3.3.0", newer: true, date: "2027-02-15", release: "https://github.com/HellOptimizer/regtweaker/releases"} :
-    {ok: true, current: "3.2.0", latest: "3.2.0", newer: false, date: "2026-12-13", release: ""}), 700)),
+    {ok: true, current: "3.2.1", latest: "3.3.0", newer: true, date: "2027-02-15", release: "https://github.com/HellOptimizer/regtweaker/releases"} :
+    {ok: true, current: "3.2.1", latest: "3.2.1", newer: false, date: "2026-12-13", release: ""}), 700)),
 }};
 addEventListener("DOMContentLoaded", () => dispatchEvent(new Event("pywebviewready")));
 </script>""" % json.dumps(snapshot, ensure_ascii=False).replace("</", "<\\/")

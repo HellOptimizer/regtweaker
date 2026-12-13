@@ -57,7 +57,7 @@ CATEGORIES = [
         "id": "ai",
         "name": "IA de Windows",
         "icon": "i-ai",
-        "subtitle": "Recall, Click to Do et les fonctions IA du Bloc-notes et de Paint, avec les stratégies de Microsoft.",
+        "subtitle": "Retrouver (Recall), Actions par clic (Click to Do), Bloc-notes et Paint : les stratégies de Microsoft.",
     },
     {
         "id": "desktop",
@@ -303,26 +303,26 @@ def build_catalog(build: int) -> list:
         Tweak(
             "recall",
             "ai",
-            "Retirer Recall",
-            "Une fois activé, Recall enregistre des captures de l'écran à intervalles réguliers pour les retrouver "
-            "ensuite. Windows le retire et supprime les captures déjà enregistrées.",
+            "Supprimer Retrouver (Recall)",
+            "Une fois activé, Retrouver enregistre régulièrement des instantanés de l'écran pour que vous puissiez y "
+            "chercher ce que vous avez vu. Windows le retire et supprime les instantanés déjà enregistrés.",
             [
                 dword(WINDOWS_AI, "AllowRecallEnablement", 0),
                 dword(WINDOWS_AI, "DisableAIDataAnalysis", 1),
             ],
             restart=REBOOT,
-            note="Recall n'existe que sur les PC Copilot+." + hors_famille,
+            note="Retrouver n'existe que sur les PC Copilot+." + hors_famille,
             available=build >= 26100,
         ),
         Tweak(
             "click_to_do",
             "ai",
-            "Désactiver Click to Do",
-            "Click to Do analyse l'écran pour proposer des actions sur le texte et les images (touche Windows + Q). "
+            "Désactiver Actions par clic (Click to Do)",
+            "Actions par clic analyse l'écran pour proposer des actions sur le texte et les images (touche Windows + Q). "
             "Windows retire la fonction et ses raccourcis.",
             [dword(WINDOWS_AI, "DisableClickToDo", 1)],
             restart=REBOOT,
-            note="Click to Do n'existe que sur les PC Copilot+. Celui qui s'ouvre dans Recall ne change pas."
+            note="Actions par clic n'existe que sur les PC Copilot+. Celui qui s'ouvre dans Retrouver ne change pas."
             + hors_famille,
             available=build >= 26100,
         ),

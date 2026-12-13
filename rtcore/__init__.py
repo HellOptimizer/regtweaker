@@ -2,7 +2,7 @@
 """Moteur de RegTweaker : registre, catalogue des réglages, sauvegarde, démarrage, nettoyage."""
 
 APP_NAME = "RegTweaker"
-APP_VERSION = "3.2.0"
+APP_VERSION = "3.2.1"
 SITE_URL = "https://helloptimizer.fr/"
 REPO = "HellOptimizer/regtweaker"  # dépôt GitHub : sources et versions publiées
 DOWNLOAD_URL = "https://helloptimizer.fr/download/regtweaker"
