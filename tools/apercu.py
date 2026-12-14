@@ -48,6 +48,7 @@ window.pywebview = {api: {
   apply_recommended: async () => ({ok: true}), undo_all: async () => ({ok: true}), refresh_startup: async () => ({ok: true}),
   set_startup: async () => ({ok: true}), scan_cleanup: async () => ({ok: true}), clean: async () => ({ok: true}),
   set_restore_point: async (e) => ({enabled: e}), open_site: async () => {}, open_uri: async () => {}, open_folder: async () => {},
+  open_overlay: async () => ({ok: true}), open_overlay_help: async () => ({ok: true}),
   open_support: async () => ({ok: true}),
   copy_report: async () => ({ok: true, lines: 40}), save_report: async () => ({ok: false, cancelled: true}),
   export_selection: async () => ({ok: true, count: Object.values(statuses).filter((s) => s === "on").length, path: "aperçu"}),
