@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
 from datetime import datetime
 
+from . import overlays
 from .registry import read_value
 from .system import format_size
 
@@ -369,7 +370,9 @@ def power_overlay() -> str | None:
 
 # ---------------------------------------------------------------------------- le bilan
 # Chaque point renvoie au guide de helloptimizer.fr qui l'explique : le bilan reprend leurs vérifications mesurables.
-GROUPS = ["Processeur et mémoire", "Carte graphique et écran", "Windows et jeux", "Stockage et stabilité", "Réseau"]
+OVERLAYS = "Overlays en jeu"
+GROUPS = ["Processeur et mémoire", "Carte graphique et écran", "Windows et jeux", OVERLAYS, "Stockage et stabilité",
+          "Réseau"]
 GUIDES = {
     "mode-alimentation-performances-windows-11": "Mode d'alimentation pour jouer",
     "cpu-100-pourcent-windows": "CPU à 100 % sous Windows",
@@ -386,6 +389,8 @@ GUIDES = {
     "windows-11-jeux-fenetres": "Optimisations des jeux fenêtrés",
     "mode-jeu-windows-11": "Mode Jeu de Windows 11",
     "fps-instables-pc": "FPS instables",
+    "jeu-plante-crash-pc": "Jeu qui plante sur PC",
+    "discord-overlay-acceleration-materielle-performances": "Discord : overlay et accélération matérielle",
     "activer-secure-boot-tpm-2-0": "Secure Boot et TPM 2.0",
     "desinstaller-edge": "Edge en arrière-plan",
     "liberer-espace-disque-windows-11": "Libérer de l'espace disque",
@@ -425,6 +430,52 @@ def _tweak_line(out, statuses, group, tid, title, guide, ok_text, warn_text, ok_
                          tid if state == "warn" else None, warn_reading, guide))
 
 
+OUVRIR = {"steam": "Paramètres Steam", "rtss": "Ouvrir RivaTuner", "geforce_experience": "Ouvrir GeForce Experience"}
+CONSEIL = "Discord, EA et Ubisoft conseillent de couper un overlay quand un jeu saccade, plante ou ne se lance pas."
+
+
+def _overlay_lines(out, statuses):
+    """Overlays en jeu : la Game Bar (son enregistrement se coupe ici), puis chaque logiciel d'overlay installé, avec
+    l'endroit où le couper, un bouton qui ouvre l'application et la page d'aide de l'éditeur."""
+    G = OVERLAYS
+    if overlays.game_bar_installed():
+        _tweak_line(out, statuses, G, "game_dvr", "Xbox Game Bar", "fps-instables-pc",
+                    "Son enregistrement en arrière-plan est coupé. Win+G l'ouvre encore par-dessus le jeu.",
+                    "Elle enregistre vos parties en arrière-plan, ce qui coûte des images par seconde. Win+G l'ouvre "
+                    "par-dessus le jeu.", "Arrêt", "Marche", label="Couper l'enregistrement")
+    else:
+        _tweak_line(out, statuses, G, "game_dvr", "Enregistrement en arrière-plan", "fps-instables-pc", "Désactivé.",
+                    "La Xbox Game Bar enregistre vos parties en permanence, ce qui coûte des images par seconde.", "Arrêt",
+                    "Marche", label="Couper")
+    try:
+        found = overlays.detect()
+    except OSError:
+        found = []
+    if not found:
+        out.append(_item("overlays", G, "Autres overlays", "ok", "Aucun logiciel d'overlay installé en dehors de Windows "
+                         "(Steam, Discord, NVIDIA, AMD, RivaTuner, EA app, Ubisoft Connect…).", reading="Aucun"))
+        return
+    ouverts = [f["name"] for f in found if f["open"]]
+    if len(ouverts) >= 2:
+        out.append(_item("overlays", G, "Overlays ouverts", "warn",
+                         f"{len(ouverts)} logiciels capables d'afficher un overlay sont ouverts en même temps : "
+                         f"{', '.join(ouverts)}. Ils peuvent se gêner dans le même jeu. " + CONSEIL,
+                         reading=f"{len(ouverts)} ouverts", guide="jeu-plante-crash-pc"))
+    else:
+        n = len(found)
+        out.append(_item("overlays", G, "Overlays installés", "info",
+                         f"{', '.join(f['name'] for f in found)} : chacun peut s'afficher par-dessus vos jeux. " + CONSEIL,
+                         reading=f"{n} installé{'s' if n > 1 else ''}", guide="jeu-plante-crash-pc"))
+    for f in found:
+        o = overlays.BY_ID[f["id"]]
+        action = {"type": "overlay", "id": o.id, "label": OUVRIR.get(o.id, "Ouvrir " + o.name)} if f["target"] else None
+        item = _item("overlay-" + o.id, G, o.name, "info", o.where, action, reading="Ouvert" if f["open"] else "Installé",
+                     guide="discord-overlay-acceleration-materielle-performances" if o.id == "discord" else None)
+        if o.help:
+            item["help"] = {"label": "Aide de " + o.name}  # l'adresse reste dans overlays.HELP : l'interface n'envoie que l'id
+        out.append(item)
+
+
 def checks(statuses: dict, startup_count: int | None) -> list:
     """Les points du bilan, groupés par thème. `statuses` : état des réglages du catalogue."""
     with ThreadPoolExecutor(max_workers=4) as pool:  # les mesures lentes en parallèle (environ cinq secondes)
@@ -435,7 +486,7 @@ def checks(statuses: dict, startup_count: int | None) -> list:
         pings = f_ping.result() if f_ping else []
     laptop = on_battery_device()
     out = []
-    CPU, GPU, WIN, DISK, NET = GROUPS
+    CPU, GPU, WIN, _, DISK, NET = GROUPS
 
     # ---- processeur et mémoire
     try:
@@ -647,9 +698,6 @@ def checks(statuses: dict, startup_count: int | None) -> list:
     else:
         out.append(_item("game_mode", WIN, "Mode Jeu", "ok", "Actif : Windows donne la priorité au jeu en cours.",
                          reading="Marche", guide="mode-jeu-windows-11"))
-    _tweak_line(out, statuses, WIN, "game_dvr", "Enregistrement en arrière-plan", "fps-instables-pc", "Désactivé.",
-                "La Xbox Game Bar enregistre vos parties en permanence, ce qui coûte des images par seconde.", "Arrêt", "Marche",
-                label="Couper")
     _tweak_line(out, statuses, WIN, "edge_background", "Edge en arrière-plan", "desinstaller-edge",
                 "Edge ne se précharge plus au démarrage et se ferme vraiment.",
                 "Edge se précharge au démarrage et reste ouvert après sa fermeture.", "Arrêt", "Marche",
@@ -668,6 +716,8 @@ def checks(statuses: dict, startup_count: int | None) -> list:
                          _guide_action("activer-secure-boot-tpm-2-0", "Activer pas à pas"),
                          reading="Secure Boot coupé" if tpm_ok else "TPM inactif" if sb_on else "Arrêt",
                          guide="activer-secure-boot-tpm-2-0"))
+
+    _overlay_lines(out, statuses)
 
     # ---- stockage et stabilité
     drive = (os.environ.get("SystemDrive") or "C:") + "\\"

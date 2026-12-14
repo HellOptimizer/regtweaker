@@ -26,7 +26,7 @@ import webbrowser
 from datetime import datetime
 
 from rtcore import APP_NAME, APP_VERSION, DOWNLOAD_URL, REPO, SITE_URL, SUPPORT_URL
-from rtcore import bilan, miseajour, partage
+from rtcore import bilan, miseajour, overlays, partage
 from rtcore.backup import BackupStore
 from rtcore.catalog import (
     Change,
@@ -727,6 +727,20 @@ class Api:
         if str(uri).startswith(allowed):  # jamais d'adresse arbitraire
             os.startfile(str(uri))
         return {"ok": True}
+
+    def open_overlay(self, overlay_id):
+        """Ouvre l'application d'un overlay détecté au dernier bilan : l'interface n'envoie qu'un identifiant."""
+        target = overlays.TARGETS.get(str(overlay_id))
+        if target:
+            os.startfile(target)
+        return {"ok": bool(target)}
+
+    def open_overlay_help(self, overlay_id):
+        """La page d'aide de l'éditeur, prise dans la liste du module : jamais une adresse venue de l'interface."""
+        url = overlays.HELP.get(str(overlay_id))
+        if url:
+            os.startfile(url)
+        return {"ok": bool(url)}
 
     def set_startup(self, item_id, enabled):
         self._c.submit(self._c.task_set_startup, str(item_id), bool(enabled))

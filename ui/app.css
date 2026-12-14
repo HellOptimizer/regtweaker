@@ -1847,6 +1847,11 @@ svg {
   font-size: 12.5px;
 }
 
+/* deux liens sur la même ligne (guide du site, puis aide de l'éditeur) */
+.bilan-row .guide-link + .guide-link {
+  margin-left: 16px;
+}
+
 .bilan-row .guide-link svg {
   width: 12px;
   height: 12px;

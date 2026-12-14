@@ -22,11 +22,12 @@ La page **IA de Windows** applique les stratégies que Microsoft documente pour 
 
 Sur l’accueil, **Activer les recommandations** met en marche les 14 réglages recommandés, ceux qui conviennent à tous les PC, portables compris. Les autres, c’est vous qui choisissez.
 
-Le **Bilan de performance** reprend les vérifications mesurables des guides du site : jusqu’à 26 points, en cinq thèmes. Chaque ligne donne la valeur relevée et le guide qui l’explique.
+Le **Bilan de performance** reprend les vérifications mesurables des guides du site : jusqu’à 27 points, en six thèmes, plus une ligne par logiciel d’overlay installé. Chaque ligne donne la valeur relevée et le guide qui l’explique.
 
 - Processeur et mémoire : mode d’alimentation, charge du processeur au repos, vitesse de la mémoire (XMP ou EXPO), mémoire disponible, mémoire virtuelle, intégrité de la mémoire.
 - Carte graphique et écran : écran branché sur la carte graphique ou sur la carte mère, fréquence de l’écran, température et ralentissement thermique (NVIDIA), Resizable BAR, âge du pilote, planification GPU, optimisations des jeux fenêtrés.
-- Windows et jeux : Mode Jeu, enregistrement de la Game Bar, Edge en arrière-plan, Secure Boot et TPM 2.0.
+- Windows et jeux : Mode Jeu, Edge en arrière-plan, Secure Boot et TPM 2.0.
+- Overlays en jeu : la Xbox Game Bar, dont l’enregistrement en arrière-plan se coupe en un clic, puis les logiciels qui peuvent s’afficher par-dessus les jeux : Steam, Discord, NVIDIA App, GeForce Experience, AMD Software, RivaTuner Statistics Server (les compteurs de MSI Afterburner), EA app, Ubisoft Connect, GOG GALAXY, Overwolf et Medal. Pour chacun : installé ou ouvert, où couper son overlay, un bouton qui ouvre l’application et la page d’aide de l’éditeur. Leurs réglages sont rangés dans chaque application, souvent avec le compte : RegTweaker n’y touche pas.
 - Stockage et stabilité : place libre, type et état du disque système, applications au démarrage, mise à jour en attente, écrans bleus des 30 derniers jours.
 - Réseau : Wi-Fi ou Ethernet, 20 pings vers la box (sans passer par Internet), économies d’énergie de la carte Ethernet, mise en veille de la carte réseau.
 
@@ -71,6 +72,7 @@ Pour construire l’exe, `python build.py` le crée dans `dist\RegTweaker.exe`.
 - `rtcore/catalog.py` : les 37 réglages, avec leurs valeurs, la valeur par défaut de Windows et le moment où ils prennent effet.
 - `rtcore/registry.py` et `rtcore/backup.py` : l’écriture dans le registre (vue 64 bits), la sauvegarde des valeurs d’origine et l’export `.reg`.
 - `rtcore/bilan.py` : le bilan, en lecture seule (`powercfg`, WMI, `nvidia-smi`, `tpmtool`, registre, ping de la box).
+- `rtcore/overlays.py` : les overlays en jeu, en lecture seule (applications installées, processus ouverts).
 - `rtcore/startup.py` et `rtcore/cleanup.py` : le démarrage et le nettoyage. Le nettoyage ne suit aucun lien, vérifie chaque dossier et garde les fichiers récents.
 - `rtcore/partage.py`, `rtcore/miseajour.py` et `rtcore/system.py` : l’export et l’import, le rapport d’aide, la recherche de mise à jour, les droits et le thème.
 - `ui/` : l’interface, en HTML, CSS et JavaScript.

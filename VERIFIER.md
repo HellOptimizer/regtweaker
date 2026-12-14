@@ -1,19 +1,19 @@
-# Vérifier que RegTweaker-3.2.1.exe correspond à ces sources
+# Vérifier que RegTweaker-3.3.0.exe correspond à ces sources
 
 L’exécutable publié sur https://helloptimizer.fr/download/regtweaker est construit par `build.py` (PyInstaller).
-Le même fichier est joint à la [Release v3.2.1](https://github.com/HellOptimizer/regtweaker/releases/tag/v3.2.1).
+Le même fichier est joint à la [Release v3.3.0](https://github.com/HellOptimizer/regtweaker/releases/tag/v3.3.0).
 PyInstaller ne produit pas un exe identique octet pour octet d’une compilation à l’autre, mais il embarque le code
 compilé de chaque fichier source. `tools/verify_release.py` l’extrait de l’exe publié et le compare au code
 compilé à partir des sources.
 
 ## Quelles sources utiliser
 
-L’exe publié correspond à l’étiquette `v3.2.1` de ce dépôt :
+L’exe publié correspond à l’étiquette `v3.3.0` de ce dépôt :
 
 ```
 git clone -c core.autocrlf=false https://github.com/HellOptimizer/regtweaker.git
 cd regtweaker
-git checkout v3.2.1
+git checkout v3.3.0
 ```
 
 L’option `-c core.autocrlf=false` compte sous Windows : par défaut, Git y convertit les fins de ligne
@@ -23,23 +23,23 @@ L’option `-c core.autocrlf=false` compte sous Windows : par défaut, Git y co
 L’archive « Source code » de la Release et l’archive des sources proposée sur https://helloptimizer.fr/code-source
 contiennent les mêmes sources.
 
-À la sortie de la version 3.2.1, l’étiquette `v3.2.1` et la branche `main` contiennent les mêmes sources.
+À la sortie de la version 3.3.0, l’étiquette `v3.3.0` et la branche `main` contiennent les mêmes sources.
 
 ## Lancer la vérification
 
 ```
 pip install "pyinstaller>=6"
-python tools/verify_release.py RegTweaker-3.2.1.exe .
+python tools/verify_release.py RegTweaker-3.3.0.exe .
 ```
 
 Prérequis : **Python 3.12** (le bytecode dépend de la version de Python). Le script compare :
 
-- `RegTweaker.py` et les 10 modules de `rtcore/` : bytecode, constantes et noms, hors numéros de ligne et chemins ;
+- `RegTweaker.py` et les 11 modules de `rtcore/` : bytecode, constantes et noms, hors numéros de ligne et chemins ;
 - `ui/index.html`, `ui/app.css`, `ui/app.js`, `ui/logo.png` : octet par octet.
 
-Résultat attendu : `15 éléments comparés : TOUS IDENTIQUES`.
+Résultat attendu : `16 éléments comparés : TOUS IDENTIQUES`.
 
-SHA-256 de l’exe publié : `0ac142aab7e7cc6d80de9c15dda4b90115e04e77700e4209311f29c6c3dc1dfb`
+SHA-256 de l’exe publié : `eb7ca245079d779d9fe7640befb78fee4333fd18d1fb571168c4d847fb50743e`
 
 ## Composants tiers présents dans l’exe
 

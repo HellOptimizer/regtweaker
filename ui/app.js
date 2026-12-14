@@ -315,13 +315,17 @@ function pageBilan() {
       a.type === "tweak" ? `<button class="btn small ghost" data-go="${esc((S.byId[a.id] || {}).category || "gaming")}" data-open="${esc(a.id)}">${esc(a.label)}</button>` :
       a.type === "page" ? `<button class="btn small ghost" data-go="${esc(a.page)}">${esc(a.label)}</button>` :
       a.type === "action" ? `<button class="btn small primary" data-action="${esc(a.action)}">${esc(a.label)}</button>` :
+      a.type === "overlay" ? `<button class="btn small ghost" data-overlay="${esc(a.id)}">${esc(a.label)}</button>` :
       `<button class="btn small ghost" data-uri="${esc(a.uri || a.url)}">${esc(a.label)}${a.type === "guide" ? icon("i-ext") : ""}</button>`;
     // le guide du site qui explique ce point, sauf si le bouton y mène déjà
     const guide = b.guide && !(a && a.url === b.guide.url) ?
       `<button class="linkish guide-link" data-uri="${esc(b.guide.url)}">${esc(nb(b.guide.title))}${icon("i-ext")}</button>` : "";
+    // overlays : la page d'aide de l'éditeur (son adresse reste côté Python)
+    const help = b.help ?
+      `<button class="linkish guide-link" data-overlay-help="${esc(b.id.replace(/^overlay-/, ""))}">${esc(nb(b.help.label))}${icon("i-ext")}</button>` : "";
     const mark = b.state === "warn" ? icon("i-warning") : b.state === "ok" ? icon("i-check") : icon("i-info");
     return `<div class="row bilan-row ${b.state}"><div class="bilan-mark">${mark}</div>
-      <div class="row-main"><div class="row-title">${esc(nb(b.title))}</div><div class="row-desc">${esc(nb(b.detail))}</div>${guide}</div>
+      <div class="row-main"><div class="row-title">${esc(nb(b.title))}</div><div class="row-desc">${esc(nb(b.detail))}</div>${guide}${help}</div>
       <div class="reading">${esc(b.reading || "")}</div><div class="row-side">${btn}</div></div>`;
   };
   const groups = [];
@@ -567,7 +571,8 @@ function pageAbout() {
 /* ================================================================ actions */
 function onPageClick(ev) {
   const el = ev.target.closest(
-    "[data-tweak],[data-startup],[data-clean],[data-go],[data-details],[data-adv],[data-action],[data-fix],[data-uri]");
+    "[data-tweak],[data-startup],[data-clean],[data-go],[data-details],[data-adv],[data-action],[data-fix],[data-uri]," +
+    "[data-overlay],[data-overlay-help]");
   if (!el || el.disabled) return;
   if (el.dataset.tweak) return toggleTweak(el.dataset.tweak);
   if (el.dataset.startup) return toggleStartup(el.dataset.startup);
@@ -578,6 +583,8 @@ function onPageClick(ev) {
   }
   if (el.dataset.fix) return fixBilan([el.dataset.fix]);
   if (el.dataset.uri) return api().open_uri(el.dataset.uri);
+  if (el.dataset.overlay) return api().open_overlay(el.dataset.overlay);
+  if (el.dataset.overlayHelp) return api().open_overlay_help(el.dataset.overlayHelp);
   if (el.dataset.open) { S.openDetails.add(el.dataset.open);
     const cat = S.cats.find((c) => c.id === el.dataset.go);
     if (cat && S.byId[el.dataset.open]?.advanced) S.openAdvanced.add(cat.id); }
