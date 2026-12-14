@@ -45,13 +45,13 @@ OVERLAYS = (
     Overlay("geforce_experience", "GeForce Experience", ("nvidia geforce experience",),
             ("nvidia geforce experience.exe", "nvidia share.exe"),
             "Paramètres (roue dentée) › Général : désactivez l'overlay en jeu (Alt+Z).",
-            "https://nvidia.custhelp.com/app/answers/detail/a_id/4228",
+            "",  # page d'aide retirée par NVIDIA ; celle de la NVIDIA App décrit un autre chemin
             (PF86 + r"\NVIDIA Corporation\NVIDIA GeForce Experience\NVIDIA GeForce Experience.exe",
              PF + r"\NVIDIA Corporation\NVIDIA GeForce Experience\NVIDIA GeForce Experience.exe")),
     Overlay("amd", "AMD Software", ("amd software",), ("radeonsoftware.exe",),
             "Paramètres › Préférences : désactivez l'overlay en jeu. Le suivi des performances a son propre overlay, "
             "dans l'onglet Performances (Ctrl+Maj+O).",
-            "https://www.amd.com/fr/resources/support-articles/faqs/DH3-001.html",
+            "https://www.amd.com/en/resources/support-articles/faqs/DH3-001.html",  # pas de version française
             (PF + r"\AMD\CNext\CNext\RadeonSoftware.exe",)),
     Overlay("rtss", "RivaTuner Statistics Server", ("rivatuner statistics server",), ("rtss.exe",),
             "C'est lui qui affiche les compteurs de MSI Afterburner dans les jeux. L'overlay disparaît quand vous le "
