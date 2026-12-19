@@ -264,6 +264,52 @@ def build_catalog(build: int) -> list:
             recommended=True,
         ),
         Tweak(
+            "onedrive_ads",
+            "privacy",
+            "Explorateur sans publicités OneDrive",
+            "Plus de bandeaux OneDrive en haut de l'Explorateur (sauvegarde de vos dossiers, espace de stockage). "
+            "C'est l'option « Afficher les notifications du fournisseur de synchronisation » des Options des dossiers.",
+            [dword(ADV, "ShowSyncProviderNotifications", 0)],
+            recommended=True,
+            live="explorer",
+        ),
+        Tweak(
+            "search_highlights",
+            "privacy",
+            "Recherche sans « points forts »",
+            "Plus d'image du jour, d'anecdotes ni d'actualités dans la zone et le panneau de recherche : la stratégie "
+            "de Microsoft et l'option « Afficher les points forts de la recherche » de Paramètres.",
+            [
+                dword(POL_LM + r"\Windows\Windows Search", "EnableDynamicContentInWSB", 0),
+                dword(CV_CU + r"\SearchSettings", "IsDynamicSearchBoxEnabled", 0),
+            ],
+            restart=SESSION,
+            recommended=True,
+            available=build >= 19044,
+        ),
+        Tweak(
+            "cloud_search",
+            "privacy",
+            "Recherche sans résultats du cloud",
+            "La recherche Windows ne montre plus le contenu de OneDrive, d'Outlook ni des autres services liés à vos "
+            "comptes Microsoft, professionnel ou scolaire : seulement ce qui est sur le PC.",
+            [
+                dword(CV_CU + r"\SearchSettings", "IsMSACloudSearchEnabled", 0),
+                dword(CV_CU + r"\SearchSettings", "IsAADCloudSearchEnabled", 0),
+            ],
+            restart=SESSION,
+        ),
+        Tweak(
+            "feedback",
+            "privacy",
+            "Plus de demandes d'avis Windows",
+            "Windows ne vous demande plus votre avis sur ses fonctions : la fréquence des commentaires passe sur "
+            "« Jamais ».",
+            [dword(HKCU + r"\Software\Microsoft\Siuf\Rules", "NumberOfSIUFInPeriod", 0)],
+            recommended=True,
+            note="« Données de diagnostic au minimum » ajoute la stratégie de Microsoft qui masque aussi ces demandes.",
+        ),
+        Tweak(
             "ad_id",
             "privacy",
             "Pas de publicité personnalisée",
@@ -476,6 +522,17 @@ def build_catalog(build: int) -> list:
             [dword(POL_LM + r"\Windows\AppPrivacy", "LetAppsRunInBackground", 2)],
             restart=REBOOT,
             note="Les notifications de ces applications n'arrivent plus quand elles sont fermées.",
+        ),
+        Tweak(
+            "maps_updates",
+            "performance",
+            "Cartes hors connexion jamais mises à jour en arrière-plan",
+            "Windows ne télécharge plus de lui-même les mises à jour des cartes hors connexion : la stratégie de "
+            "Microsoft qui coupe le téléchargement automatique.",
+            [dword(POL_LM + r"\Windows\Maps", "AutoDownloadAndUpdateMapData", 0)],
+            recommended=True,
+            when="À la prochaine vérification des cartes",
+            note="Utile seulement si des cartes hors connexion sont installées.",
         ),
         Tweak(
             "delivery_opt",

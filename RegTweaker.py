@@ -26,7 +26,7 @@ import webbrowser
 from datetime import datetime
 
 from rtcore import APP_NAME, APP_VERSION, DOWNLOAD_URL, REPO, SITE_URL, SUPPORT_URL
-from rtcore import bilan, miseajour, overlays, partage
+from rtcore import bilan, miseajour, overlays, partage, partie
 from rtcore.backup import BackupStore
 from rtcore.catalog import (
     Change,
@@ -150,6 +150,9 @@ class Controller:
         self._job_depth = 0
         self._seq = 0
         self.on_page_ready = None
+        self.partie = partie.Partie(self.paths.root, log=self.log, emit=self.emit, admin=admin,
+                                    on_auto_end=lambda: self.submit(self.task_partie_stop, True))
+        self.partie.load()  # partie non terminée (RegTweaker fermé, PC éteint) : rétablissement proposé
         threading.Thread(target=self._worker, daemon=True).start()
 
     # ------------------------------------------------------------------ événements
@@ -248,6 +251,7 @@ class Controller:
             "restorePoint": self.restore_point,
             "cleanupItems": [dict(item, locked=item["admin"] and not self.admin) for item in CLEANUP_ITEMS],
             "history": list(self.history),
+            "partie": self.partie.public(),
         }
 
     def push_statuses(self):
@@ -310,6 +314,8 @@ class Controller:
             self.log("warn", f"{len(failed)} valeur(s) illisible(s) sans droits administrateur.")
         self.push_statuses()
         self.push_backup()
+        if self.partie.state == "interrupted":
+            self.log("warn", f"{partie.NOM} : la dernière partie n'a pas été terminée, tout reste à rétablir.")
         threading.Thread(target=self.refresh_startup, daemon=True).start()
         threading.Thread(target=self.scan_cleanup, daemon=True).start()
 
@@ -655,6 +661,33 @@ class Controller:
             self.emit("cleanup_item", **result)
         self.emit("cleanup_done", items=results)
 
+    # ------------------------------------------------------------------ priorité au jeu
+    def scan_partie(self):
+        """Relevé en lecture seule de ce qui est ouvert (applications, fenêtres, jeux)."""
+        try:
+            self.emit("partie_scan", **self.partie.scan())
+        except Exception as error:
+            self.log("warn", f"{partie.NOM} : relevé impossible ({error!r}).")
+            self.emit("partie_scan", apps=[], others=[], games=[], memory=None, processes=0)
+
+    def task_partie_start(self, choices):
+        with self.job(partie.NOM, partie.SOUS_TITRE):
+            result = self.partie.start(choices, progress=self.progress)
+        self.emit("partie_state", **self.partie.public())
+        self.emit("result", action="partie_start", **result)
+        if result.get("ok") and self.partie.options().get("minimize") and self.window:
+            with contextlib.suppress(Exception):
+                self.window.minimize()
+
+    def task_partie_stop(self, auto=False):
+        with self.job("Rétablissement…", "Tout revient comme avant la partie."):
+            result = self.partie.stop(progress=self.progress, auto=auto)
+        self.emit("partie_state", **self.partie.public())
+        self.emit("result", action="partie_stop", **result)
+        if auto and self.window:  # fin automatique : le bilan s'affiche une fois le jeu fermé
+            with contextlib.suppress(Exception):
+                self.window.restore()
+
     def task_cleanup(self, ids):
         known = {item["id"]: item for item in CLEANUP_ITEMS}
         ids = [i for i in ids if i in known and (self.admin or not known[i]["admin"])]
@@ -752,6 +785,22 @@ class Api:
 
     def clean(self, ids):
         self._c.submit(self._c.task_cleanup, [str(i) for i in (ids or [])])
+        return {"ok": True}
+
+    def partie_scan(self):
+        threading.Thread(target=self._c.scan_partie, daemon=True).start()
+        return {"ok": True}
+
+    def partie_start(self, choices):
+        self._c.submit(self._c.task_partie_start, dict(choices or {}))
+        return {"ok": True}
+
+    def partie_stop(self):
+        self._c.submit(self._c.task_partie_stop, False)
+        return {"ok": True}
+
+    def partie_prefs(self, prefs):
+        self._c.partie.save_prefs(dict(prefs or {}))
         return {"ok": True}
 
     def set_restore_point(self, enabled):
@@ -993,6 +1042,18 @@ def main(argv=None) -> int:
                 0x34,
             )
             return answer == 6  # IDYES
+        if controller.partie.state == "active":
+            answer = native_message(
+                partie.NOM,
+                "Une partie est en cours : des applications sont fermées et des réglages modifiés.\n\n"
+                "Oui : tout rétablir, puis quitter.\nNon : quitter sans rétablir (RegTweaker le proposera au "
+                "prochain lancement).\nAnnuler : rester.",
+                0x23,  # MB_YESNOCANCEL | MB_ICONQUESTION
+            )
+            if answer == 2:  # IDCANCEL
+                return False
+            if answer == 6:
+                controller.partie.stop()
         return True
 
     window.events.closing += on_closing

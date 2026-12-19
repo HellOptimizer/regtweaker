@@ -38,6 +38,13 @@ const S = {
   app: {},
   windows: "",
   update: null,
+  partie: null,
+  pScan: null,
+  pLive: null,
+  pApps: new Set(),
+  pOthers: new Set(),
+  pOpts: {},
+  pTimer: 0,
 };
 
 /* ================================================================ démarrage */
@@ -76,6 +83,7 @@ async function boot() {
     if (item) go(item.dataset.page);
   });
   $("#page").addEventListener("click", onPageClick);
+  partieInit(st.partie);
   render();
   poll();
 }
@@ -160,6 +168,11 @@ function onEvent(e) {
     case "toast":
       toast(e.text, e.level === "error" ? "error" : "info");
       break;
+    case "partie_scan":
+    case "partie_live":
+    case "partie_state":
+      onPartieEvent(e);
+      break;
   }
 }
 
@@ -175,6 +188,7 @@ function go(page) {
   el.offsetHeight; // relance l'animation d'apparition
   el.style.animation = "";
   $("#content").scrollTop = 0;
+  if (page === "jeu" && S.partie && S.partie.state === "idle") api().partie_scan();
   render();
 }
 
@@ -182,6 +196,7 @@ function render() {
   renderNav();
   const cat = S.cats.find((c) => c.id === S.page);
   const body = cat ? pageCategory(cat) :
+    S.page === "jeu" ? pageJeu() :
     S.page === "bilan" ? pageBilan() :
     S.page === "startup" ? pageStartup() :
     S.page === "cleanup" ? pageCleanup() :
@@ -206,6 +221,7 @@ function renderNav() {
     `<div class="nav-section">${esc(name)}</div>` :
     `<button class="nav-item${S.page === id ? " active" : ""}" data-page="${id}">${icon(ic)}<span class="label">${esc(name)}</span>${extra || ""}</button>`
   ).join("");
+  renderLaunch();
 }
 
 /* rangée de témoins : un carré par réglage, plein quand il est en marche */
@@ -214,7 +230,7 @@ function bank(list) {
 }
 
 function banners() {
-  let html = "";
+  let html = partieBanner();
   if (!S.admin) {
     html +=
       `<div class="banner danger">${icon("i-lock")}<div class="text"><b>Mode limité</b><span>Sans droits administrateur, les réglages du système sont verrouillés.</span></div>
@@ -283,6 +299,7 @@ function pageHome() {
       <div class="circuits">${banks}</div>
       <div class="board-msg"><div><h2>${esc(heading)}</h2><p>${esc(nb(text))}</p></div><div class="actions">${actions}</div></div>
     </section>
+    ${jeuCard()}
     <div class="section-title">Mesures et outils</div>
     <div class="tiles">${tiles.map(([page, ic, title, value, cta]) => `<button class="tile" data-go="${page}">
       <span class="tile-title">${icon(ic)}${title}</span><span class="tile-value">${esc(value)}</span>
@@ -572,8 +589,19 @@ function pageAbout() {
 function onPageClick(ev) {
   const el = ev.target.closest(
     "[data-tweak],[data-startup],[data-clean],[data-go],[data-details],[data-adv],[data-action],[data-fix],[data-uri]," +
-    "[data-overlay],[data-overlay-help]");
+    "[data-overlay],[data-overlay-help],[data-papp],[data-pother],[data-popt]");
   if (!el || el.disabled) return;
+  if (el.dataset.papp || el.dataset.pother) {
+    const [set, id] = el.dataset.papp ? [S.pApps, el.dataset.papp] : [S.pOthers, el.dataset.pother];
+    set.has(id) ? set.delete(id) : set.add(id);
+    savePartiePrefs();
+    return render();
+  }
+  if (el.dataset.popt) {
+    S.pOpts[el.dataset.popt] = !S.pOpts[el.dataset.popt];
+    savePartiePrefs();
+    return render();
+  }
   if (el.dataset.tweak) return toggleTweak(el.dataset.tweak);
   if (el.dataset.startup) return toggleStartup(el.dataset.startup);
   if (el.dataset.clean) {
@@ -626,6 +654,11 @@ function onPageClick(ev) {
       render();
       api().bilan(); },
     clean: runCleanup,
+    "partie-start": partieStart,
+    "partie-stop": partieStop,
+    "partie-rescan": () => { S.pScan = null;
+      render();
+      api().partie_scan(); },
     rescan: () => { S.cleanScanning = true;
       S.cleanup = {};
       S.cleanResult = null;
@@ -869,6 +902,7 @@ function onJob(e) {
 }
 
 function onResult(e) {
+  onPartieResult(e);
   if (e.action === "recommended") {
     if (e.ok) toast(`${e.ok} réglage${plural(e.ok)} activé${plural(e.ok)}.`);
     if (e.failed) toast(
@@ -903,7 +937,9 @@ function formatSize(bytes) {
     unit = 0;
   while (size >= 1024 && unit < units.length - 1) { size /= 1024;
     unit++; }
-  return unit === 0 ? `${size} octets` : `${size.toFixed(1).replace(".", ",")} ${units[unit]}`;
+  // chiffres groupés à la française : « 1 006,1 Mo »
+  const text = size.toLocaleString("fr-FR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  return unit === 0 ? `${size} octets` : `${text} ${units[unit]}`;
 }
 
 /* ================================================================ fenêtres et notifications */
@@ -941,4 +977,312 @@ function toast(text, kind = "ok") {
   $("#toasts").appendChild(el);
   setTimeout(() => { el.classList.add("out");
     setTimeout(() => el.remove(), 320); }, kind === "error" ? 6500 : 4000);
+}
+
+/* ================================================================ priorité au jeu
+   Avant une partie : fermer ce qui ne sert pas au jeu, mettre en pause l'arrière-plan, puis tout rétablir.
+   Le moteur (rtcore/partie.py) fait le travail ; cette page choisit, lance, suit et affiche le bilan. */
+const fmtPct = (n) => (n == null ? "—" : `${Number(n).toFixed(1).replace(".", ",")} %`);
+
+function partieInit(p) {
+  S.partie = p;
+  const prefs = p.prefs || {};
+  const saved = prefs.apps || {};
+  S.pApps = new Set(p.apps.filter((a) => (a.id in saved ? saved[a.id] : a.default)).map((a) => a.id));
+  S.pOthers = new Set(prefs.others || []);
+  S.pOpts = { ...(prefs.options || {}) };
+  $("#jeuLaunch").onclick = () => go("jeu");
+  setInterval(tickChrono, 1000);
+  api().partie_scan();
+}
+
+function elapsed() {
+  const s = S.partie && S.partie.session;
+  return s && s.started ? Math.max(0, Date.now() / 1000 - s.started) : 0;
+}
+
+function chrono() {
+  const t = Math.floor(elapsed());
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+  const two = (n) => String(n).padStart(2, "0");
+  return h ? `${h}:${two(m)}:${two(s)}` : `${two(m)}:${two(s)}`;
+}
+
+function tickChrono() {
+  if (!S.partie || S.partie.state !== "active") return;
+  document.querySelectorAll("[data-chrono]").forEach((el) => (el.textContent = chrono()));
+  const sub = $("#jeuLaunchSub");
+  if (sub) sub.textContent = `En cours · ${chrono()}`;
+}
+
+/* le bouton du menu : toujours à part, en couleur pleine, avec son état */
+function renderLaunch() {
+  const b = $("#jeuLaunch");
+  if (!b || !S.partie) return;
+  const st = S.partie.state;
+  b.dataset.state = st;
+  b.classList.toggle("current", S.page === "jeu");
+  b.querySelector("b").textContent = S.partie.name;
+  $("#jeuLaunchSub").textContent = st === "active" ? `En cours · ${chrono()}` : st === "interrupted" ?
+    "À rétablir" : S.partie.subtitle;
+}
+
+function appName(id) {
+  const a = S.partie.apps.find((x) => x.id === id);
+  return a ? a.name : id;
+}
+
+/* ce qui sera fermé, d'après le dernier relevé et les cases cochées */
+function jeuPlan() {
+  const scan = S.pScan;
+  const list = [];
+  if (scan) {
+    for (const a of scan.apps) if (a.running && !a.protected && S.pApps.has(a.id)) list.push([appName(a.id), a.memory]);
+    for (const o of scan.others) if (S.pOthers.has(o.name)) list.push([o.title || o.name, o.memory]);
+  }
+  return { count: list.length, memory: list.reduce((sum, x) => sum + (x[1] || 0), 0), names: list.map((x) => x[0]) };
+}
+
+function partieChoices() {
+  return {
+    apps: Object.fromEntries(S.partie.apps.map((a) => [a.id, S.pApps.has(a.id)])),
+    others: [...S.pOthers],
+    options: { ...S.pOpts },
+  };
+}
+
+function savePartiePrefs() {
+  clearTimeout(S.pTimer);
+  S.pTimer = setTimeout(() => api().partie_prefs(partieChoices()), 400);
+}
+
+function pageJeu() {
+  const p = S.partie;
+  const head = `<div class="page-head"><span class="plate">Avant la partie</span><h1>${esc(p.name)}</h1>
+    <p>${esc(nb("Ferme ce qui ne sert pas au jeu, met en pause ce qui travaille en arrière-plan et donne la priorité au jeu au premier plan. À la fin, tout revient comme avant."))}</p></div>`;
+  if (p.state === "active") return head + jeuActive();
+  if (p.state === "interrupted") return head + jeuInterrupted();
+  return head + jeuIdle();
+}
+
+function gauge(label, value, note) {
+  return `<div class="gauge"><span>${esc(label)}</span><b>${esc(value)}</b><small>${esc(nb(note))}</small></div>`;
+}
+
+function jeuRow(kind, id, name, desc, memory, checked, disabled, badge = "") {
+  return `<div class="row${disabled ? "" : " clickable"}" ${disabled ? "" : `data-${kind}="${esc(id)}"`}>
+    <button class="check${checked && !disabled ? " on" : ""}" ${disabled ? "disabled" : ""} tabindex="-1" aria-label="${esc(name)}">${icon("i-check")}</button>
+    <div class="row-main"><div class="row-title">${esc(name)}${badge}</div>${desc ? `<div class="row-desc">${esc(nb(desc))}</div>` : ""}</div>
+    <div class="row-side"><span class="size">${memory ? formatSize(memory) : ""}</span></div></div>`;
+}
+
+function jeuOption(o) {
+  const on = !!S.pOpts[o.id] && !o.locked;
+  return `<div class="item"><div class="row"><div class="row-main"><div class="row-title">${esc(nb(o.name))}</div>
+      <div class="row-desc">${esc(nb(o.text))}</div></div>
+    <div class="row-side">${o.locked ? `<span class="lock" title="Droits administrateur requis">${icon("i-lock")}</span>` : ""}
+      <button class="switch${on ? " on" : ""}" role="switch" aria-checked="${on}" aria-label="${esc(o.name)}" data-popt="${o.id}"
+        ${o.locked ? "disabled" : ""} title="${o.locked ? "Droits administrateur requis" : on ? "Désactiver" : "Activer"}"><i></i><span>I</span><span>O</span></button></div></div></div>`;
+}
+
+function jeuIdle() {
+  const scan = S.pScan;
+  const last = S.partie.last ? jeuLast(S.partie.last) : "";
+  if (!scan) return last + `<div class="group"><div class="empty"><span class="spin"></span>Relevé des applications ouvertes…</div></div>`;
+  const plan = jeuPlan();
+  const games = scan.games || [];
+  const hero = `<section class="jeu-hero"><div class="jeu-hero-main">
+      <div class="jeu-kicker">${icon("i-target")}Prêt pour la partie</div>
+      <h2>${plan.count ? `${plan.count} application${plural(plan.count)} à fermer` : "Rien à fermer pour l'instant"}</h2>
+      <p>${plan.count ? esc(nb(`${formatSize(plan.memory)} de mémoire utilisée en ce moment par ${plan.names.join(", ")}.`)) :
+        esc(nb("Cochez ci-dessous ce qui doit être fermé. Les pauses et réglages de la partie s'appliquent quand même."))}</p>
+      <div class="actions"><button class="btn primary big" data-action="partie-start">${icon("i-target")}Démarrer la priorité au jeu</button>
+        <button class="btn ghost" data-action="partie-rescan">${icon("i-refresh")}Relever à nouveau</button></div>
+      <p class="jeu-hint">${esc(nb("Lancez le jeu avant ou après : RegTweaker le repère quand il passe au premier plan."))}</p></div>
+    <div class="jeu-gauges">
+      ${gauge("Mémoire disponible", formatSize(scan.memory && scan.memory.avail), `sur ${formatSize(scan.memory && scan.memory.total)}, mesurée à l'instant`)}
+      ${gauge("Processus ouverts", String(scan.processes), "dans votre session Windows")}
+      ${gauge("Jeu détecté", games.length ? games.map((g) => g.name).join(", ") : "Aucun", games.length ? "protégé : jamais fermé" : "repéré au premier plan pendant la partie")}
+    </div></section>`;
+  const running = new Map(scan.apps.map((a) => [a.id, a]));
+  const elsewhere = [];
+  let lists = "";
+  for (const g of S.partie.groups.filter((x) => x.id !== "autres")) {
+    const apps = S.partie.apps.filter((a) => a.group === g.id);
+    const open = apps.filter((a) => running.get(a.id) && running.get(a.id).running);
+    apps.filter((a) => !open.includes(a)).forEach((a) => elsewhere.push(a.name));
+    if (!open.length) continue;
+    lists += `<div class="section-title">${esc(g.name)}</div><p class="jeu-group-text">${esc(nb(g.text))}</p>
+      <div class="group">${open.map((a) => {
+        const r = running.get(a.id);
+        return jeuRow("papp", a.id, a.name, "", r.memory, S.pApps.has(a.id), r.protected,
+          r.protected ? `<span class="pill">Conservé : le jeu en dépend</span>` : "");
+      }).join("")}</div>`;
+  }
+  if (scan.others.length) {
+    const g = S.partie.groups.find((x) => x.id === "autres");
+    lists += `<div class="section-title">${esc(g.name)}</div><p class="jeu-group-text">${esc(nb(g.text))}</p>
+      <div class="group">${scan.others.map((o) => jeuRow("pother", o.name, o.title || o.name, o.title ? o.name : "", o.memory,
+        S.pOthers.has(o.name), false)).join("")}</div>`;
+  }
+  if (!lists) lists = `<div class="group"><div class="empty">${icon("i-check")}Aucune application de la liste n'est ouverte.</div></div>`;
+  const known = elsewhere.length ? `<p class="hint">${esc(nb(`Également prises en charge quand elles sont ouvertes : ${elsewhere.join(", ")}.`))}</p>` : "";
+  const options = `<div class="section-title">Pendant la partie</div><div class="group">${S.partie.options.map(jeuOption).join("")}</div>`;
+  return last + hero + `<div class="jeu-first"></div>` + lists + known + options +
+    `<p class="hint">${esc(nb("Jamais fermés, même cochés : Windows, la sécurité, les anti-triche, les pilotes, RegTweaker, le jeu et le lanceur dont il dépend. Chaque changement est noté avant d'être fait : si le PC s'éteint pendant la partie, RegTweaker propose de tout rétablir au lancement suivant."))}</p>`;
+}
+
+function stat(label, value, note, live = "") {
+  return `<div class="stat"><span>${esc(label)}</span><b ${live ? `data-live="${live}"` : ""}>${esc(value)}</b><small>${esc(nb(note))}</small></div>`;
+}
+
+function jeuActive() {
+  const s = S.partie.session || { closed: [], kept: [], games: [], paused: [], notes: [] };
+  const m = s.measures || {};
+  const live = S.pLive || {};
+  const game = live.game || (s.games.length ? s.games[s.games.length - 1].name : null);
+  const prio = live.gamePriority || (s.games.length ? s.games[s.games.length - 1].priority : null);
+  const freed = m.memoryFreed;
+  const before = m.before || {}, after = m.after || {};
+  const lines = [];
+  if (s.closed.length) lines.push(["Fermées", s.closed.map((c) => `${c.name} (${formatSize(c.memory)})`).join(", ")]);
+  if (s.paused.length) lines.push(["En pause", s.paused.join(", ")]);
+  if (s.power) lines.push(["Alimentation", `« ${s.power} »`]);
+  if (s.kept.length) lines.push(["Laissées ouvertes", s.kept.map((k) => `${k.name} : ${k.reason}`).join(" ; ")]);
+  s.notes.forEach((n) => lines.push(["Note", n]));
+  return `<section class="jeu-live">
+      <div class="jeu-live-head"><span class="jeu-dot"></span><span>En cours</span><b data-chrono>${chrono()}</b></div>
+      <div class="jeu-live-game">${icon("i-target")}<div>${game ?
+        `<b>${esc(game)}</b><span>${esc(nb(prio === "Haute" ? "Jeu au premier plan, en priorité « Haute »." : prio === "refusée" ?
+          "Jeu au premier plan. Priorité inchangée : le jeu ou son anti-triche refuse." : "Jeu au premier plan."))}</span>` :
+        `<b>En attente du jeu</b><span>${esc(nb("Lancez-le : RegTweaker le repère quand il passe au premier plan."))}</span>`}</div></div>
+      <div class="jeu-stats">
+        ${stat("Mémoire libérée", freed == null ? "—" : `${freed >= 0 ? "+" : "−"}${formatSize(Math.abs(freed))}`,
+          `mémoire disponible : ${formatSize(before.avail)} avant, ${formatSize(after.avail)} après`)}
+        ${stat("Processeur libéré", fmtPct(m.cpuFreed), "part utilisée par les applications fermées, mesurée sur une seconde")}
+        ${stat("Applications fermées", String(s.closed.length), s.closed.length ? "rouvertes à la fin" : "aucune n'était ouverte")}
+        ${stat("Relances refermées", String(live.guard != null ? live.guard : s.guard || 0), "applications d'arrière-plan revenues", "guard")}
+      </div>
+      <div class="jeu-now">En direct : mémoire disponible <b data-live="avail">${live.avail ? formatSize(live.avail) : "…"}</b>
+        · processeur <b data-live="cpu">${live.cpu != null ? fmtPct(live.cpu) : "…"}</b>
+        · <b data-live="processes">${live.processes || "…"}</b> processus</div>
+      <div class="actions"><button class="btn primary big" data-action="partie-stop">${icon("i-undo")}Terminer et tout rétablir</button></div>
+    </section>
+    ${lines.length ? `<div class="group jeu-done">${lines.map(([k, v]) => `<div class="row"><div class="row-main"><div class="row-title">${esc(k)}</div><div class="row-desc">${esc(nb(v))}</div></div></div>`).join("")}</div>` : ""}`;
+}
+
+function jeuInterrupted() {
+  const s = S.partie.session || { closed: [], paused: [] };
+  const items = [];
+  if (s.paused.length) items.push(`En pause : ${s.paused.join(", ")}`);
+  if (s.power) items.push(`Mode d'alimentation : « ${s.power} »`);
+  if (s.closed.length) items.push(`Fermées : ${s.closed.map((c) => c.name).join(", ")}`);
+  return `<section class="jeu-live warn"><div class="jeu-live-head"><span class="jeu-dot"></span><span>Non terminée</span></div>
+    <h2>La dernière partie n'a pas été terminée</h2>
+    <p>${esc(nb("RegTweaker a été fermé, ou le PC s'est éteint, avant la fin. Voici ce qui reste à rétablir :"))}</p>
+    <ul class="jeu-list">${items.map((i) => `<li>${esc(nb(i))}</li>`).join("") || "<li>Rien de plus que le journal.</li>"}</ul>
+    <div class="actions"><button class="btn primary big" data-action="partie-stop">${icon("i-undo")}Tout rétablir</button></div></section>`;
+}
+
+function jeuLast(l) {
+  const parts = [`${l.closed} application${plural(l.closed)} fermée${plural(l.closed)}`];
+  if (l.reopened) parts.push(`${l.reopened} rouverte${plural(l.reopened)}`);
+  if (l.memoryFreed != null) parts.push(`${l.memoryFreed >= 0 ? "+" : "−"}${formatSize(Math.abs(l.memoryFreed))} de mémoire disponible au départ`);
+  if (l.guard) parts.push(`${l.guard} relance${plural(l.guard)} refermée${plural(l.guard)}`);
+  const problems = l.problems && l.problems.length ? `<div class="row-desc error">${esc(nb(l.problems.join(" ; ")))}</div>` : "";
+  return `<div class="result jeu-last">${icon(problems ? "i-warning" : "i-check")}<div><b>${esc(nb(`Dernière partie : ${l.durationText}${l.auto ? ", terminée avec le jeu" : ""}`))}</b>
+    <div class="row-desc">${esc(nb(parts.join(" · ") + "."))} ${esc(nb(l.restored && l.restored.length ? `Rétabli : ${l.restored.join(", ")}.` : ""))}</div>${problems}</div></div>`;
+}
+
+/* bandeau sur les autres pages pendant une partie, ou quand une partie n'a pas été terminée */
+function partieBanner() {
+  const p = S.partie;
+  if (!p || S.page === "jeu") return "";
+  if (p.state === "active") {
+    return `<div class="banner jeu">${icon("i-target")}<div class="text"><b>${esc(p.name)} en cours</b>
+      <span>Depuis <span data-chrono>${chrono()}</span>. Les applications fermées seront rouvertes à la fin.</span></div>
+      <div class="actions"><button class="btn small ghost" data-go="jeu">Voir</button><button class="btn small primary" data-action="partie-stop">Terminer</button></div></div>`;
+  }
+  if (p.state === "interrupted") {
+    return `<div class="banner warn">${icon("i-warning")}<div class="text"><b>La dernière partie n'a pas été terminée</b>
+      <span>${esc(nb("Des réglages de la priorité au jeu restent à rétablir."))}</span></div>
+      <div class="actions"><button class="btn small primary" data-action="partie-stop">Tout rétablir</button></div></div>`;
+  }
+  return "";
+}
+
+/* accueil : la carte d'entrée, au-dessus des mesures */
+function jeuCard() {
+  const p = S.partie;
+  if (!p) return "";
+  let text, cta;
+  if (p.state === "active") {
+    text = `En cours depuis <span data-chrono>${chrono()}</span>.`;
+    cta = "Voir la partie";
+  } else if (p.state === "interrupted") {
+    text = esc(nb("La dernière partie n'a pas été terminée : des réglages restent à rétablir."));
+    cta = "Rétablir";
+  } else {
+    const plan = jeuPlan();
+    text = !S.pScan ? "Relevé des applications ouvertes…" : esc(nb(plan.count ?
+      `${plan.count} application${plural(plan.count)} ouverte${plural(plan.count)} à fermer avant de jouer (${formatSize(plan.memory)} en mémoire). Tout est rétabli à la fin.` :
+      "Rien d'inutile n'est ouvert. Les pauses et réglages de la partie restent disponibles."));
+    cta = "Préparer la partie";
+  }
+  return `<section class="jeu-card" data-state="${p.state}"><div class="jeu-card-icon">${icon("i-target")}</div>
+    <div class="jeu-card-text"><b>${esc(p.name)}</b><span>${text}</span></div>
+    <button class="btn primary" data-go="jeu">${cta}${icon("i-chevron")}</button></section>`;
+}
+
+async function partieStart() {
+  const plan = jeuPlan();
+  const opts = S.partie.options.filter((o) => S.pOpts[o.id] && !o.locked && ["updates", "search", "power", "priority"].includes(o.id));
+  const body = `<p>${plan.count ? `RegTweaker va fermer : <b>${esc(plan.names.join(", "))}</b>.` : "Aucune application ne sera fermée."}</p>
+    ${opts.length ? `<p>${esc(nb(opts.map((o) => o.name).join(" · ")))}</p>` : ""}
+    <p class="modal-note">${esc(nb("Une fenêtre qui demande d'enregistrer un document reste ouverte. Tout est rétabli à la fin de la partie."))}</p>`;
+  const choice = await modal({ icon: "i-target", title: "Démarrer la priorité au jeu ?", body,
+    actions: [["cancel", "Annuler", "ghost"], ["ok", "Démarrer", "primary"]] });
+  if (choice !== "ok") return;
+  api().partie_start(partieChoices());
+}
+
+async function partieStop() {
+  api().partie_stop();
+}
+
+function onPartieEvent(e) {
+  if (e.kind === "partie_scan") {
+    S.pScan = e;
+    render();
+  } else if (e.kind === "partie_live") {
+    const gameChanged = !S.pLive || S.pLive.game !== e.game || S.pLive.gamePriority !== e.gamePriority;
+    S.pLive = e;
+    if (gameChanged && S.page === "jeu") return render();
+    const set = (k, v) => document.querySelectorAll(`[data-live="${k}"]`).forEach((el) => (el.textContent = v));
+    set("avail", formatSize(e.avail));
+    set("cpu", fmtPct(e.cpu));
+    set("processes", String(e.processes));
+    set("guard", String(e.guard));
+  } else if (e.kind === "partie_state") {
+    const { kind, ...state } = e;
+    S.partie = state;
+    if (state.state !== "active") {
+      S.pLive = null;
+      if (state.state === "idle") api().partie_scan();
+    }
+    render();
+  }
+}
+
+function onPartieResult(e) {
+  if (e.action === "partie_start") {
+    if (e.ok) {
+      const n = e.session ? e.session.closed.length : 0;
+      toast(`Priorité au jeu démarrée : ${n} application${plural(n)} fermée${plural(n)}.`);
+    } else toast(e.error || "La priorité au jeu n'a pas pu démarrer.", "error");
+  } else if (e.action === "partie_stop" && e.summary) {
+    const s = e.summary;
+    if (s.problems.length) toast(`Partie terminée après ${s.durationText} : ${s.problems.length} point${plural(s.problems.length)} à vérifier.`, "error");
+    else toast(`Partie terminée après ${s.durationText} : tout est rétabli.`);
+  }
 }
