@@ -2,9 +2,9 @@
 
 RegTweaker rassemble les réglages Windows que je conseille dans les guides de [helloptimizer.fr](https://helloptimizer.fr), avec une règle simple : tout ce qu’il change, il sait le défaire. Il marche sous Windows 10 et 11.
 
-![RegTweaker 3.2.1, l’accueil](docs/accueil.webp)
+![RegTweaker 3.4.0, l’accueil](docs/accueil.webp)
 
-*L’accueil sur mon PC : 36 réglages en marche sur 37.*
+*L’accueil sur mon PC : 40 réglages en marche sur 42, et le bouton Priorité au jeu en haut du menu.*
 
 ## Télécharger
 
@@ -16,11 +16,13 @@ L’interface s’affiche avec WebView2, déjà présent sur un Windows 10 ou 11
 
 ## Ce qu’il fait
 
-Les 37 réglages sont rangés sur 5 pages : Publicités & confidentialité, IA de Windows, Bureau & Explorateur, Performances et Jeux. Chacun est un interrupteur qui montre l’état réel du PC et s’applique tout de suite. Les plus délicats sont repliés dans « Réglages avancés ».
+Les 42 réglages sont rangés sur 5 pages : Publicités & confidentialité, IA de Windows, Bureau & Explorateur, Performances et Jeux. Chacun est un interrupteur qui montre l’état réel du PC et s’applique tout de suite. Les plus délicats sont repliés dans « Réglages avancés ».
 
 La page **IA de Windows** applique les stratégies que Microsoft documente pour ses fonctions IA : **Supprimer Retrouver (Recall)** (avec les instantanés déjà enregistrés), **Désactiver Actions par clic (Click to Do)**, **Bloc-notes sans IA** et **Paint sans IA générative** (Cocréateur, Remplissage génératif, Créateur d’image). Retrouver et Actions par clic sont les noms de Recall et de Click to Do dans Windows en français ; ils n’existent que sur les PC Copilot+ et s’affichent à partir de Windows 11 24H2 ; les deux autres, à partir de Windows 11 22H2. Sous Windows 10, la page n’apparaît pas. Les valeurs viennent de ces pages de Microsoft : [WindowsAI Policy CSP](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowsai), [Manage Recall](https://learn.microsoft.com/windows/client-management/manage-recall), [Manage Click to Do](https://learn.microsoft.com/windows/client-management/manage-click-to-do) et [Manage Notepad](https://learn.microsoft.com/windows/client-management/manage-notepad).
 
-Sur l’accueil, **Activer les recommandations** met en marche les 14 réglages recommandés, ceux qui conviennent à tous les PC, portables compris. Les autres, c’est vous qui choisissez.
+Sur l’accueil, **Activer les recommandations** met en marche les 18 réglages recommandés, ceux qui conviennent à tous les PC, portables compris. Les autres, c’est vous qui choisissez.
+
+Sur la page Publicités & confidentialité, la version 3.4 ajoute **Explorateur sans publicités OneDrive**, **Recherche sans « points forts »**, **Recherche sans résultats du cloud** et **Plus de demandes d’avis Windows** ; sur la page Performances, **Cartes hors connexion jamais mises à jour en arrière-plan**.
 
 Le **Bilan de performance** reprend les vérifications mesurables des guides du site : jusqu’à 27 points, en six thèmes, plus une ligne par logiciel d’overlay installé. Chaque ligne donne la valeur relevée et le guide qui l’explique.
 
@@ -42,6 +44,20 @@ Le bilan ne fait que lire. Quand il propose une correction (**Corriger**, **Tout
 En bas du bilan, **Demander de l’aide** prépare un rapport texte du PC (Windows, bilan, réglages en marche) à coller sur un forum ou sur Discord. Il ne contient ni votre nom d’utilisateur ni le nom du PC.
 
 La page **À propos** propose **Rechercher une mise à jour**. Rien ne part tant que vous ne cliquez pas : c’est une requête à l’API publique de GitHub, et aucune information sur votre PC n’est envoyée.
+
+## Priorité au jeu
+
+Le bouton **Priorité au jeu**, en haut du menu (« Ferme le reste, rétablit après »), prépare le PC avant une partie, puis remet tout comme avant.
+
+![Priorité au jeu, avant la partie](docs/priorite-au-jeu.webp)
+
+- **Ce qui est fermé** : les applications ouvertes, rangées par famille (navigateurs, lanceurs de jeux, discussion et musique, capture et overlays, synchronisation, arrière-plan), et les autres fenêtres ouvertes que vous cochez vous-même. Les applications sont fermées comme avec la croix de la fenêtre ; une fenêtre qui demande d’enregistrer un document reste ouverte.
+- **Pendant la partie** : Windows Update en pause (comme « Suspendre les mises à jour », au plus tard jusqu’au lendemain), indexation de la recherche arrêtée, mode d’alimentation le plus performant, jeu au premier plan en priorité « Haute », applications d’arrière-plan refermées si elles se relancent. Chaque point se coupe ; la pause des mises à jour et de l’indexation demande les droits administrateur.
+- **À la fin** (**Terminer et tout rétablir**, ou 20 secondes après la fermeture du jeu) : tout est rétabli et les applications fermées sont rouvertes avec les droits ordinaires de votre session. Ce que vous avez changé vous-même pendant la partie n’est pas écrasé.
+
+Pendant la partie, l’écran affiche la mémoire libérée (la mémoire disponible avant et après la fermeture), la part du processeur qu’utilisaient les applications fermées, puis en direct la mémoire disponible et la charge du processeur. Ces chiffres sont lus dans Windows, sur votre PC.
+
+Jamais fermés, même cochés : Windows, la sécurité, les anti-triche, les pilotes, RegTweaker, le jeu et le lanceur dont il dépend. Chaque changement est noté dans `%APPDATA%\RegTweaker\partie_en_cours.json` avant d’être fait : si le PC s’éteint pendant la partie, RegTweaker propose de tout rétablir au lancement suivant.
 
 ## Comment il annule
 
@@ -69,10 +85,11 @@ Pour construire l’exe, `python build.py` le crée dans `dist\RegTweaker.exe`.
 ## Où est quoi
 
 - `RegTweaker.py` : la fenêtre et la file de travail, qui passe les modifications une par une.
-- `rtcore/catalog.py` : les 37 réglages, avec leurs valeurs, la valeur par défaut de Windows et le moment où ils prennent effet.
+- `rtcore/catalog.py` : les 42 réglages, avec leurs valeurs, la valeur par défaut de Windows et le moment où ils prennent effet.
 - `rtcore/registry.py` et `rtcore/backup.py` : l’écriture dans le registre (vue 64 bits), la sauvegarde des valeurs d’origine et l’export `.reg`.
 - `rtcore/bilan.py` : le bilan, en lecture seule (`powercfg`, WMI, `nvidia-smi`, `tpmtool`, registre, ping de la box).
 - `rtcore/overlays.py` : les overlays en jeu, en lecture seule (applications installées, processus ouverts).
+- `rtcore/partie.py` : Priorité au jeu (relevé des processus et des fenêtres, fermeture, pauses, journal, rétablissement), par les fonctions de Windows, sans module à installer.
 - `rtcore/startup.py` et `rtcore/cleanup.py` : le démarrage et le nettoyage. Le nettoyage ne suit aucun lien, vérifie chaque dossier et garde les fichiers récents.
 - `rtcore/partage.py`, `rtcore/miseajour.py` et `rtcore/system.py` : l’export et l’import, le rapport d’aide, la recherche de mise à jour, les droits et le thème.
 - `ui/` : l’interface, en HTML, CSS et JavaScript.

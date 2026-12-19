@@ -31,7 +31,7 @@ for item in RT.CLEANUP_ITEMS:
     cleanup.append({"kind": "cleanup_item", "id": item["id"], "size": size, "locked": False,
                     "sizeText": RT.format_size(size) if size is not None else None})
 snapshot = {"describe": c.describe(), "bilan": bilan.checks(c.statuses, sum(1 for i in startup if i["enabled"])),
-            "startup": startup, "cleanup": cleanup}
+            "startup": startup, "cleanup": cleanup, "partieScan": c.partie.scan()}
 
 MOCK = """<script>
 const SNAP = %s;
@@ -57,10 +57,45 @@ window.pywebview = {api: {
       .concat(SNAP.describe.tweaks.filter((t) => t.advanced && statuses[t.id] !== "on").slice(0, 1).map((t) => t.id))}),
   apply_selection: async (ids) => { ids.forEach((id) => { statuses[id] = "on"; queue.push({kind: "tweak", id, status: "on"}); });
     queue.push({kind: "result", action: "import", ok: ids.length, failed: 0, names: []}); return {ok: true}; },
+  // priorité au jeu : relevé réel du PC (lecture seule) ; démarrage et fin simulés à l'écran seulement
+  partie_scan: async () => { setTimeout(() => queue.push({kind: "partie_scan", ...SNAP.partieScan}), 200); return {ok: true}; },
+  partie_prefs: async () => ({ok: true}),
+  partie_start: async (choices) => { apercuPartie(choices); return {ok: true}; },
+  partie_stop: async () => { apercuFin(); return {ok: true}; },
   check_update: async () => new Promise((ok) => setTimeout(() => ok(location.hash === "#maj" ?
     {ok: true, current: "3.2.1", latest: "3.3.0", newer: true, date: "2027-02-15", release: "https://github.com/HellOptimizer/regtweaker/releases"} :
     {ok: true, current: "3.2.1", latest: "3.2.1", newer: false, date: "2026-12-13", release: ""}), 700)),
 }};
+let liveTimer = 0;
+function apercuPartie(choices) {
+  const scan = SNAP.partieScan, d = SNAP.describe.partie;
+  const closed = scan.apps.filter((a) => a.running && !a.protected && choices.apps[a.id])
+    .map((a) => ({name: d.apps.find((x) => x.id === a.id).name, memory: a.memory}))
+    .concat(scan.others.filter((o) => choices.others.includes(o.name)).map((o) => ({name: o.title || o.name, memory: o.memory})));
+  const freed = closed.reduce((s, c) => s + c.memory, 0);
+  const avail = scan.memory.avail;
+  queue.push({kind: "job", state: "start", label: d.name, detail: d.subtitle});
+  setTimeout(() => {
+    queue.push({kind: "job", state: "end"});
+    const session = {started: Date.now() / 1000 - (location.hash === "#jeu-actif" ? 754 : 0), closed, kept: [],
+      games: [], paused: choices.options.updates ? ["Windows Update"] : [], power: choices.options.power ? "Performances optimales" : null,
+      guard: 0, notes: [], measures: {before: {avail}, after: {avail: avail + freed}, memoryFreed: freed, cpuFreed: 3.4}};
+    queue.push({kind: "partie_state", ...d, state: "active", session});
+    queue.push({kind: "result", action: "partie_start", ok: true, session});
+    let n = 0;
+    clearInterval(liveTimer);
+    liveTimer = setInterval(() => queue.push({kind: "partie_live", avail: avail + freed, total: scan.memory.total,
+      cpu: 6.2, processes: scan.processes - closed.length * 4, game: ++n > 1 ? "jeu-exemple.exe" : null,
+      gamePriority: n > 1 ? "Haute" : null, guard: n > 3 ? 1 : 0, elapsed: 0}), 1500);
+  }, 900);
+}
+function apercuFin() {
+  clearInterval(liveTimer);
+  const d = SNAP.describe.partie;
+  queue.push({kind: "partie_state", ...d, state: "idle", session: null, last: {durationText: "12 min", closed: 3, reopened: 2,
+    memoryFreed: 1.2e9, guard: 1, restored: ["Windows Update", "Mode d'alimentation « Équilibré »"], problems: [], auto: false}});
+  queue.push({kind: "result", action: "partie_stop", summary: {durationText: "12 min", problems: []}});
+}
 addEventListener("DOMContentLoaded", () => dispatchEvent(new Event("pywebviewready")));
 </script>""" % json.dumps(snapshot, ensure_ascii=False).replace("</", "<\\/")
 
