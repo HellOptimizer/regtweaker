@@ -34,7 +34,7 @@ python tools/verify_release.py RegTweaker-3.4.0.exe .
 
 Prérequis : **Python 3.12** (le bytecode dépend de la version de Python). Le script compare :
 
-- `RegTweaker.py` et les 11 modules de `rtcore/` : bytecode, constantes et noms, hors numéros de ligne et chemins ;
+- `RegTweaker.py` et les 12 modules de `rtcore/` : bytecode, constantes et noms, hors numéros de ligne et chemins ;
 - `ui/index.html`, `ui/app.css`, `ui/app.js`, `ui/logo.png` : octet par octet.
 
 Résultat attendu : `17 éléments comparés : TOUS IDENTIQUES`.
