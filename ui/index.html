@@ -37,14 +37,18 @@
   <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5 13.8 9l5.7 1.9-5.7 1.9L12 18.5l-1.8-5.7L4.5 10.9 10.2 9Z"/><path d="M18.5 16v4M16.5 18h4"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
   <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2.6"/><path d="M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></symbol>
   <symbol id="i-history" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4.5v3.7h3.7M12 8v4.5l3 2"/></symbol>
 </svg>
 
 <div class="splash" id="splash">
-  <img src="logo.png" alt="">
+  <svg class="splash-arbre" viewBox="0 0 120 120" aria-hidden="true">
+    <path class="tige" d="M34 18V96M34 32H58M34 62H54M34 92H58"/>
+    <rect class="cle" x="58" y="25" width="14" height="14" rx="4"/><rect class="cle" x="58" y="85" width="14" height="14" rx="4"/>
+    <rect class="inter-fond" x="52" y="50" width="52" height="24" rx="12"/><circle class="inter-rond" cx="92" cy="62" r="8.5"/>
+  </svg>
   <div class="splash-title">RegTweaker</div>
   <div class="splash-sub">Analyse de votre PC…</div>
-  <div class="splash-bar"><span></span></div>
 </div>
 
 <div class="app">
@@ -53,16 +57,19 @@
       <img src="logo.png" alt="">
       <div><b>RegTweaker</b><span id="brandSub">par HellOptimizer</span></div>
     </div>
+    <label class="search"><svg><use href="#i-search"/></svg>
+      <input id="q" type="search" placeholder="Chercher un réglage" aria-label="Chercher un réglage" spellcheck="false" autocomplete="off">
+      <kbd>Ctrl F</kbd></label>
     <button class="jeu-launch" id="jeuLaunch" data-state="idle"><svg><use href="#i-target"/></svg>
       <span class="jeu-launch-text"><b>Priorité au jeu</b><small id="jeuLaunchSub">Ferme le reste, rétablit après</small></span></button>
     <nav id="nav" aria-label="Navigation"></nav>
     <div class="nav-foot">
-      <button class="support-link" id="btnSupport" title="Soutenir Hell Optimizer par un don"><svg><use href="#i-heart"/></svg>Soutenir</button>
-      <button class="admin-pill" id="adminPill"><i></i><span>Administrateur</span></button>
+      <button class="support-link" id="btnSupport"><svg><use href="#i-heart"/></svg>Soutenir</button>
       <button class="link" id="btnSite">helloptimizer.fr<svg><use href="#i-ext"/></svg></button>
+      <button class="admin-pill" id="adminPill"><i></i><span>Administrateur</span></button>
     </div>
   </aside>
-  <main class="content" id="content">
+  <main class="content" id="content" tabindex="-1">
     <div class="page" id="page"></div>
   </main>
 </div>
@@ -77,7 +84,7 @@
   </div>
 </div>
 
-<div class="modal-wrap hidden" id="modal" role="dialog" aria-modal="true">
+<div class="modal-wrap hidden" id="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
   <div class="modal">
     <div class="modal-icon" id="modalIcon"></div>
     <h3 id="modalTitle"></h3>

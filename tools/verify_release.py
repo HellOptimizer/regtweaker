@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Preuve de correspondance : RegTweaker-3.0.0.exe publié <-> sources.
+"""Preuve de correspondance : l’exe publié <-> sources.
 Compare le bytecode Python embarqué dans l'exe (PyInstaller) avec la compilation des fichiers sources,
 et les fichiers de l'interface (ui/) octet par octet.
-Usage : python -I -X utf8 verify_regtweaker.py <exe> <dossier source>"""
+Usage : python -I -X utf8 tools/verify_release.py <exe> <dossier source>"""
 import marshal, sys, zlib
 from pathlib import Path
 from PyInstaller.archive.readers import CArchiveReader, ZlibArchiveReader

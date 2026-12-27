@@ -58,6 +58,7 @@ from rtcore.registry import (
     write_value,
 )
 from rtcore.startup import ApprovedRef, is_enabled, list_items, set_enabled
+from rtcore.suivi import Suivi
 from rtcore.system import (
     broadcast_setting_change,
     copy_text,
@@ -76,6 +77,7 @@ from rtcore.system import (
     set_mouse,
     windows_build,
     windows_label,
+    windows_version,
 )
 
 
@@ -132,6 +134,7 @@ class Controller:
         self.paths = AppPaths()
         self.file_log = setup_file_logger(self.paths.log_dir)
         self.backup = BackupStore(self.paths.backup_file, current_user())
+        self.suivi = Suivi(self.paths.root)
         self.catalog = build_catalog(self.build)
         self.by_id = {t.id: t for t in self.catalog}
         self.catalog_idents = {c.ident for t in self.catalog for c in t.changes}
@@ -252,6 +255,7 @@ class Controller:
             "cleanupItems": [dict(item, locked=item["admin"] and not self.admin) for item in CLEANUP_ITEMS],
             "history": list(self.history),
             "partie": self.partie.public(),
+            "suivi": self.suivi.public(),
         }
 
     def push_statuses(self):
@@ -262,6 +266,16 @@ class Controller:
         legacy = self.backup.legacy_entries(self.catalog_idents)
         self.legacy_count = sum(1 for e in legacy if e.get("captured") and self._differs_from_backup(e))
         self.emit("backup", **self.backup_info())
+
+    def push_suivi(self):
+        self.emit("suivi", **self.suivi.public())
+
+    def _follow(self, action, *args):
+        """Le suivi est un confort : un disque plein ou un fichier verrouillé ne doit jamais bloquer un réglage."""
+        try:
+            action(*args)
+        except OSError as error:
+            self.log("warn", f"Suivi des réglages non enregistré : {error}")
 
     @staticmethod
     def _differs_from_backup(entry):
@@ -314,6 +328,12 @@ class Controller:
             self.log("warn", f"{len(failed)} valeur(s) illisible(s) sans droits administrateur.")
         self.push_statuses()
         self.push_backup()
+        self.suivi.load()
+        self._follow(self.suivi.start, self.statuses, windows_version())
+        if self.suivi.drift:
+            names = ", ".join(self.by_id[i].name for i in self.suivi.drift)
+            self.log("warn", f"{len(self.suivi.drift)} réglage(s) ne sont plus en marche depuis le dernier passage : {names}.")
+        self.push_suivi()
         if self.partie.state == "interrupted":
             self.log("warn", f"{partie.NOM} : la dernière partie n'a pas été terminée, tout reste à rétablir.")
         threading.Thread(target=self.refresh_startup, daemon=True).start()
@@ -430,6 +450,8 @@ class Controller:
         else:
             when = f" ({RESTART_LABELS[tweak.restart].lower()})" if tweak.restart else ""
             self.log("ok", f"✓ {tweak.name} : {'activé' if on else 'désactivé'}{when}.")
+            self._follow(self.suivi.mark, tweak.id, on)
+            self.push_suivi()
         self.emit("tweak", id=tweak.id, status=status, error=" ; ".join(errors) if errors else None, quiet=quiet)
 
     def task_set_tweak(self, tweak_id, on):
@@ -459,8 +481,9 @@ class Controller:
                 self.progress(len(todo), len(todo), "Terminé")
         self.emit("result", action="recommended", ok=len(done), failed=len(failed), names=done)
 
-    def task_apply_selection(self, ids):
-        """Réglages lus dans un fichier exporté : seuls ceux qui ne sont pas déjà en marche sont activés."""
+    def task_apply_selection(self, ids, action="import", label="Activation des réglages importés…"):
+        """Réglages lus dans un fichier exporté, ou remis par Windows depuis le dernier passage : seuls ceux qui ne
+        sont pas déjà en marche sont activés."""
         todo = [
             self.by_id[i]
             for i in ids
@@ -468,7 +491,7 @@ class Controller:
         ]
         done, failed = [], []
         if todo:
-            with self.job("Activation des réglages importés…"):
+            with self.job(label):
                 self.ensure_restore_point()
                 for index, tweak in enumerate(todo, start=1):
                     self.progress(index - 1, len(todo), tweak.name)
@@ -476,7 +499,7 @@ class Controller:
                     self._after_change(tweak, errors, True, quiet=True)
                     (failed if errors else done).append(tweak.name)
                 self.progress(len(todo), len(todo), "Terminé")
-        self.emit("result", action="import", ok=len(done), failed=len(failed), names=done)
+        self.emit("result", action=action, ok=len(done), failed=len(failed), names=done)
 
     def report_text(self):
         startup = sum(1 for i in self.startup_items.values() if i.get("enabled")) if self.startup_items else None
@@ -520,6 +543,8 @@ class Controller:
         ok, fail, _ = self._restore_entries(list(self.backup.entries), "Annulation de toutes les modifications…")
         self._power_restore()
         self.refresh_startup()
+        self._follow(self.suivi.reset, self.statuses)
+        self.push_suivi()
         self.emit("result", action="undo_all", ok=ok, failed=fail)
 
     def task_undo_legacy(self):
@@ -541,6 +566,8 @@ class Controller:
             self.log("warn", f"Bilan de performance incomplet : {error}")
             items = []
         self.last_bilan = items
+        self._follow(self.suivi.add_measure, items)
+        self.push_suivi()
         self.emit("bilan", items=items)
 
     def _power_on(self):
@@ -737,6 +764,17 @@ class Api:
 
     def undo_all(self):
         self._c.submit(self._c.task_undo_all)
+        return {"ok": True}
+
+    def reapply(self):
+        """Remet en marche les réglages signalés au lancement ; la liste vient du moteur, pas de l'interface."""
+        self._c.submit(self._c.task_apply_selection, list(self._c.suivi.drift), "reapply", "Remise en marche des réglages…")
+        return {"ok": True}
+
+    def forget_drift(self):
+        c = self._c
+        c._follow(c.suivi.forget, list(c.suivi.drift))
+        c.push_suivi()
         return {"ok": True}
 
     def undo_legacy(self):
@@ -976,7 +1014,7 @@ def style_native_window(title: str, light: bool):
         for attribute in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE
             if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(dark), 4) == 0:
                 break
-        caption = ctypes.c_int(0x00F3F3F3 if light else 0x00191310)  # COLORREF 0x00BBGGRR
+        caption = ctypes.c_int(0x00FFFBFC if light else 0x00381D23)  # COLORREF 0x00BBGGRR : la couleur du menu
         ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption), 4)
     except Exception:
         pass
@@ -1005,7 +1043,7 @@ def main(argv=None) -> int:
     controller = Controller(admin=is_admin())
     controller.file_log.info(f"Démarrage de {APP_NAME} {APP_VERSION} (administrateur : {controller.admin}).")
     light = light_theme()
-    width, height, x, y = 1240, 840, None, None
+    width, height, x, y = 1280, 860, None, None
     try:  # zone de travail de l'écran principal (hors barre des tâches), par Win32 : ne pas utiliser
         # webview.screens ici, qui initialise WinForms hors du thread d'interface et peut bloquer la fenêtre.
         area = (ctypes.c_long * 4)()
@@ -1025,7 +1063,7 @@ def main(argv=None) -> int:
         x=x,
         y=y,
         min_size=(980, 620),
-        background_color="#f3f3f3" if light else "#101319",
+        background_color="#efebfa" if light else "#1a1629",
         text_select=False,
     )
     controller.window = window

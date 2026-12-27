@@ -675,7 +675,7 @@ def checks(statuses: dict, startup_count: int | None) -> list:
                              guide="desinstaller-pilote-graphique-ddu"))
 
     _tweak_line(out, statuses, GPU, "hags", "Planification GPU accélérée", "planification-gpu-acceleree-materiel",
-                "Activée.", "Désactivée : nécessaire pour la génération d'images DLSS, souvent un peu moins de latence.",
+                "Activée.", "Désactivée : nécessaire pour la génération d'images DLSS. Effet variable sur la latence.",
                 "Marche", "Arrêt")
 
     wo = windowed_optimizations()

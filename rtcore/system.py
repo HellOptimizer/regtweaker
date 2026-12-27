@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import time
+import winreg
 from ctypes import wintypes
 
 from .registry import read_data
@@ -44,6 +45,16 @@ def windows_build() -> int:
         return int(sys.getwindowsversion().build)
     except Exception:
         return 0
+
+
+def windows_version() -> str:
+    """« 26200.7462 » : le numéro après le point change à chaque mise à jour mensuelle."""
+    build = windows_build()
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as key:
+            return f"{build}.{int(winreg.QueryValueEx(key, 'UBR')[0])}"
+    except (OSError, ValueError, TypeError):
+        return str(build)
 
 
 def windows_label(build: int) -> str:

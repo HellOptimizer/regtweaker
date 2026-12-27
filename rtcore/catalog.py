@@ -629,8 +629,8 @@ def build_catalog(build: int) -> list:
             "hags",
             "gaming",
             "Planification GPU accélérée (HAGS)",
-            "Réduit la latence et permet la génération d'images DLSS. Nécessite une carte graphique et un "
-            "pilote récents.",
+            "Nécessaire à la génération d'images DLSS. L'effet sur la latence et les images par seconde varie selon "
+            "le jeu : mesurez avant et après. Demande une carte graphique et un pilote récents.",
             [dword(HKLM + r"\SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode", 2, default=1)],
             restart=REBOOT,
             advanced=True,
@@ -645,8 +645,8 @@ def build_catalog(build: int) -> list:
                    "Enabled", 0, default=1)],
             restart=REBOOT,
             advanced=True,
-            note="Réservé à un PC de jeu. Microsoft conseille de la laisser active ; vous pouvez la réactiver ici ou "
-            "dans Sécurité Windows, Sécurité de l'appareil, Isolation du noyau.",
+            note="Réservé à un PC de jeu. Certains anti-triches, comme Vanguard (Valorant), peuvent l'exiger. Microsoft "
+            "conseille de la laisser active ; vous pouvez la réactiver ici ou dans Sécurité Windows, Sécurité de l'appareil, Isolation du noyau.",
         ),
         Tweak(
             "timer_resolution",

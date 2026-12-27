@@ -45,6 +45,10 @@ window.pywebview = {api: {
     setTimeout(() => queue.push({kind: "tweak", id, status: statuses[id]}), 250); return {ok: true}; },
   bilan: async () => { setTimeout(() => queue.push({kind: "bilan", items: SNAP.bilan}), 300); return {ok: true}; },
   fix: async (ids) => { queue.push({kind: "toast", level: "info", text: "Aperçu : " + ids.join(", ") + " seraient corrigés."}); return {ok: true}; },
+  reapply: async () => { SNAP.describe.suivi.drift.forEach((id) => { statuses[id] = "on"; queue.push({kind: "tweak", id, status: "on"}); });
+    queue.push({kind: "result", action: "reapply", ok: SNAP.describe.suivi.drift.length, failed: 0});
+    queue.push({kind: "suivi", ...SNAP.describe.suivi, drift: []}); return {ok: true}; },
+  forget_drift: async () => { queue.push({kind: "suivi", ...SNAP.describe.suivi, drift: []}); return {ok: true}; },
   apply_recommended: async () => ({ok: true}), undo_all: async () => ({ok: true}), refresh_startup: async () => ({ok: true}),
   set_startup: async () => ({ok: true}), scan_cleanup: async () => ({ok: true}), clean: async () => ({ok: true}),
   set_restore_point: async (e) => ({enabled: e}), open_site: async () => {}, open_uri: async () => {}, open_folder: async () => {},

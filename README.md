@@ -1,10 +1,10 @@
 # RegTweaker
 
-RegTweaker rassemble les réglages Windows que je conseille dans les guides de [helloptimizer.fr](https://helloptimizer.fr), avec une règle simple : tout ce qu’il change, il sait le défaire. Il marche sous Windows 10 et 11.
+RegTweaker rassemble les réglages Windows que je conseille dans les guides de [helloptimizer.fr](https://helloptimizer.fr), avec une règle simple : tout ce qu’il change, il sait le défaire. Il est testé sous Windows 11 26H2 ; Windows 10 est visé, sans essai publié.
 
-![RegTweaker 3.4.0, l’accueil](docs/accueil.webp)
+![RegTweaker 4.0.0, l’accueil](docs/accueil.webp)
 
-*L’accueil sur mon PC : 40 réglages en marche sur 42, et le bouton Priorité au jeu en haut du menu.*
+*L’accueil sur mon PC. Chaque feuille de l’arbre est un réglage : une capsule violette, il est en marche ; un carré vide, il est à l’arrêt.*
 
 ## Télécharger
 
@@ -12,17 +12,19 @@ Prenez l’exe de la [dernière Release](https://github.com/HellOptimizer/regtwe
 
 L’exe n’est pas signé, donc SmartScreen affiche un avertissement au premier lancement (« Informations complémentaires », puis « Exécuter quand même »). Si vous voulez vérifier avant de le lancer, [VERIFIER.md](VERIFIER.md) explique comment le comparer aux sources de ce dépôt.
 
-L’interface s’affiche avec WebView2, déjà présent sur un Windows 10 ou 11 à jour. Elle suit le thème clair ou sombre de Windows.
+L’interface s’affiche avec WebView2, déjà présent sur un Windows 10 ou 11 à jour. Elle suit le thème clair ou sombre de Windows, et tout se fait aussi au clavier.
 
 ## Ce qu’il fait
 
-Les 42 réglages sont rangés sur 5 pages : Publicités & confidentialité, IA de Windows, Bureau & Explorateur, Performances et Jeux. Chacun est un interrupteur qui montre l’état réel du PC et s’applique tout de suite. Les plus délicats sont repliés dans « Réglages avancés ».
+Les 42 réglages sont rangés sur 5 pages : Publicités & confidentialité, IA de Windows, Bureau & Explorateur, Performances et Jeux. Chacun est un interrupteur qui montre l’état réel du PC et s’applique tout de suite. Les plus délicats sont repliés dans « Réglages avancés ». Des filtres montrent ceux qui sont en marche, à l’arrêt ou recommandés.
+
+**Chercher un réglage** (Ctrl + F) fouille toutes les pages à la fois, y compris les noms des valeurs du registre et les mots que l’on emploie d’habitude : « pub », « télémétrie », « latence ».
+
+Si un réglage n’est plus en marche depuis votre dernier passage, l’accueil le dit, avec la version de Windows d’avant et celle de maintenant quand elle a changé. **Remettre en marche** les rétablit d’un clic ; **Laisser comme ça** cesse de les signaler.
 
 La page **IA de Windows** applique les stratégies que Microsoft documente pour ses fonctions IA : **Supprimer Retrouver (Recall)** (avec les instantanés déjà enregistrés), **Désactiver Actions par clic (Click to Do)**, **Bloc-notes sans IA** et **Paint sans IA générative** (Cocréateur, Remplissage génératif, Créateur d’image). Retrouver et Actions par clic sont les noms de Recall et de Click to Do dans Windows en français ; ils n’existent que sur les PC Copilot+ et s’affichent à partir de Windows 11 24H2 ; les deux autres, à partir de Windows 11 22H2. Sous Windows 10, la page n’apparaît pas. Les valeurs viennent de ces pages de Microsoft : [WindowsAI Policy CSP](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowsai), [Manage Recall](https://learn.microsoft.com/windows/client-management/manage-recall), [Manage Click to Do](https://learn.microsoft.com/windows/client-management/manage-click-to-do) et [Manage Notepad](https://learn.microsoft.com/windows/client-management/manage-notepad).
 
 Sur l’accueil, **Activer les recommandations** met en marche les 18 réglages recommandés, ceux qui conviennent à tous les PC, portables compris. Les autres, c’est vous qui choisissez.
-
-Sur la page Publicités & confidentialité, la version 3.4 ajoute **Explorateur sans publicités OneDrive**, **Recherche sans « points forts »**, **Recherche sans résultats du cloud** et **Plus de demandes d’avis Windows** ; sur la page Performances, **Cartes hors connexion jamais mises à jour en arrière-plan**.
 
 Le **Bilan de performance** reprend les vérifications mesurables des guides du site : jusqu’à 27 points, en six thèmes, plus une ligne par logiciel d’overlay installé. Chaque ligne donne la valeur relevée et le guide qui l’explique.
 
@@ -32,6 +34,8 @@ Le **Bilan de performance** reprend les vérifications mesurables des guides du 
 - Overlays en jeu : la Xbox Game Bar, dont l’enregistrement en arrière-plan se coupe en un clic, puis les logiciels qui peuvent s’afficher par-dessus les jeux : Steam, Discord, NVIDIA App, GeForce Experience, AMD Software, RivaTuner Statistics Server (les compteurs de MSI Afterburner), EA app, Ubisoft Connect, GOG GALAXY, Overwolf et Medal. Pour chacun : installé ou ouvert, où couper son overlay, un bouton qui ouvre l’application et, quand l’éditeur en publie une, sa page d’aide. Leurs réglages sont rangés dans chaque application, souvent avec le compte : RegTweaker n’y touche pas.
 - Stockage et stabilité : place libre, type et état du disque système, applications au démarrage, mise à jour en attente, écrans bleus des 30 derniers jours.
 - Réseau : Wi-Fi ou Ethernet, 20 pings vers la box (sans passer par Internet), économies d’énergie de la carte Ethernet, mise en veille de la carte réseau.
+
+Le bilan garde aussi le nombre de points à améliorer à chaque passage : un petit graphique montre l’évolution, et une ligne dit ce qui a été corrigé et ce qui est nouveau depuis le relevé précédent.
 
 Le bilan ne fait que lire. Quand il propose une correction (**Corriger**, **Tout corriger**), elle est sauvegardée et annulable comme le reste, y compris le passage au mode d’alimentation **Performances optimales**.
 
@@ -67,7 +71,7 @@ Jamais fermés, même cochés : Windows, la sécurité, les anti-triche, les pi
 
 Certains réglages agissent immédiatement (menus, souris, touches rémanentes, effets visuels, Explorateur). Les autres demandent une reconnexion ou un redémarrage, et un bandeau vous le dit.
 
-La sauvegarde est rangée dans `%APPDATA%\RegTweaker\startup_backup\`, les journaux dans `%APPDATA%\RegTweaker\logs\`.
+La sauvegarde est rangée dans `%APPDATA%\RegTweaker\startup_backup\`, les journaux dans `%APPDATA%\RegTweaker\logs\`. Le suivi d’un passage à l’autre tient dans `%APPDATA%\RegTweaker\suivi.json` : la version de Windows, les réglages en marche et l’état des points du bilan, sans nom d’utilisateur ni nom de PC.
 
 ## Lancer depuis les sources
 
@@ -90,9 +94,11 @@ Pour construire l’exe, `python build.py` le crée dans `dist\RegTweaker.exe`.
 - `rtcore/bilan.py` : le bilan, en lecture seule (`powercfg`, WMI, `nvidia-smi`, `tpmtool`, registre, ping de la box).
 - `rtcore/overlays.py` : les overlays en jeu, en lecture seule (applications installées, processus ouverts).
 - `rtcore/partie.py` : Priorité au jeu (relevé des processus et des fenêtres, fermeture, pauses, journal, rétablissement), par les fonctions de Windows, sans module à installer.
+- `rtcore/suivi.py` : la mémoire d’un passage à l’autre, réglages remis par Windows et relevés du bilan.
 - `rtcore/startup.py` et `rtcore/cleanup.py` : le démarrage et le nettoyage. Le nettoyage ne suit aucun lien, vérifie chaque dossier et garde les fichiers récents.
 - `rtcore/partage.py`, `rtcore/miseajour.py` et `rtcore/system.py` : l’export et l’import, le rapport d’aide, la recherche de mise à jour, les droits et le thème.
-- `ui/` : l’interface, en HTML, CSS et JavaScript.
+- `ui/` : l’interface, en HTML, CSS et JavaScript. La police est [Bricolage Grotesque](https://github.com/ateliertriay/bricolage), sous licence OFL (`ui/fonts/OFL.txt`).
+- `tests/` : les tests du suivi, sans Windows.
 - `tools/apercu.py` : ouvre l’interface dans un navigateur avec les vraies données du PC, sans rien modifier. C’est pratique pour retoucher l’interface.
 - `tools/verify_release.py` : la vérification décrite dans [VERIFIER.md](VERIFIER.md).
 
