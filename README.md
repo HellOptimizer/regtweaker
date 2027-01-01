@@ -39,13 +39,13 @@ Le **Bilan de performance** reprend les vérifications mesurables des guides du 
 
 Le bilan garde aussi le nombre de points à améliorer à chaque passage : un petit graphique montre l’évolution, et une ligne dit ce qui a été corrigé et ce qui est nouveau depuis le relevé précédent.
 
-Le bilan ne fait que lire. Quand il propose une correction (**Corriger**, **Tout corriger**), elle est sauvegardée et annulable comme le reste, y compris le passage au mode d’alimentation **Performances optimales**.
+Le bilan ne fait que lire. Quand il propose une correction, sur une ligne ou avec **Tout corriger**, elle est sauvegardée et annulable comme le reste, y compris le passage au mode d’alimentation **Performances optimales**.
 
 À côté, il y a trois outils du quotidien :
 
 - **Applications au démarrage** : applications classiques et du Microsoft Store, avec le même mécanisme que l’onglet Démarrage du Gestionnaire des tâches, et les tâches planifiées, que cet onglet ne montre pas. Un programme supprimé depuis est signalé. Rien n’est supprimé.
 - **Nettoyage** : fichiers temporaires, rapports d’erreurs, cache des mises à jour, caches de shaders (DirectX, NVIDIA, AMD, Intel), anciens installateurs de pilotes, fichiers de plantage et corbeille, avec la taille que vous allez récupérer.
-- **Sauvegarde** : export `.reg`, point de restauration et **Tout annuler**. **Exporter mes réglages** enregistre la liste de ce qui est en marche ; après une réinstallation de Windows ou sur un autre PC, **Importer** la relit, montre ce qui sera activé (les réglages avancés restent à cocher) et l’applique après un point de restauration.
+- **Sauvegarde** : export `.reg`, point de restauration et **Tout annuler**. Dans « Mes réglages dans un fichier », **Exporter** enregistre la liste de ce qui est en marche ; après une réinstallation de Windows ou sur un autre PC, **Importer** la relit, montre ce qui sera activé (les réglages avancés restent à cocher) et l’applique après un point de restauration.
 
 En bas du bilan, **Demander de l’aide** prépare un rapport texte du PC (Windows, bilan, réglages en marche) à coller sur un forum ou sur Discord. Il ne contient ni votre nom d’utilisateur ni le nom du PC.
 
