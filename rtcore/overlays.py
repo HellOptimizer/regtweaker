@@ -11,6 +11,8 @@ import subprocess
 import winreg
 from dataclasses import dataclass
 
+from . import externe
+
 NO_WINDOW = 0x08000000
 UNINSTALL = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
 PACKAGES = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
@@ -110,7 +112,7 @@ def _matches(names: set, wanted: tuple) -> bool:
 def _running() -> set:
     """Noms des processus ouverts, en minuscules."""
     try:
-        out = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True, timeout=15,
+        out = subprocess.run([externe.tool("tasklist"), "/fo", "csv", "/nh"], capture_output=True, text=True, timeout=15,
                              creationflags=NO_WINDOW, encoding="mbcs", errors="replace").stdout
     except (OSError, subprocess.SubprocessError):
         return set()

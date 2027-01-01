@@ -37,6 +37,7 @@ def check(repo: str, current: str, timeout: float = 8) -> dict:
         return {"ok": False, "error": "GitHub ne répond pas : vérifiez la connexion à Internet."}
     except ValueError:
         return {"ok": False, "error": "La réponse de GitHub est illisible : réessayez plus tard."}
+    data = data if isinstance(data, dict) else {}
     latest = version_tuple(str(data.get("tag_name") or ""))
     if not latest:
         return {"ok": False, "error": "Aucune version publiée n'a été trouvée sur GitHub."}

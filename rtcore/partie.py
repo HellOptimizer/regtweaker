@@ -23,8 +23,8 @@ from ctypes import wintypes
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from . import bilan
-from .registry import data_from_json, data_to_json, delete_value, read_value, values_equal, write_value
+from . import bilan, externe
+from .registry import data_from_json, data_to_json, delete_value, read_value, write_value
 from .system import format_size
 
 NOM = "Priorité au jeu"  # nom affiché de la fonction, repris tel quel par l'interface
@@ -205,6 +205,20 @@ class SERVICE_STATUS(ctypes.Structure):
                 ("dwWaitHint", wintypes.DWORD)]
 
 
+class STARTUPINFOEXW(ctypes.Structure):
+    _fields_ = [("cb", wintypes.DWORD), ("lpReserved", wintypes.LPWSTR), ("lpDesktop", wintypes.LPWSTR), ("lpTitle", wintypes.LPWSTR),
+                ("dwX", wintypes.DWORD), ("dwY", wintypes.DWORD), ("dwXSize", wintypes.DWORD), ("dwYSize", wintypes.DWORD),
+                ("dwXCountChars", wintypes.DWORD), ("dwYCountChars", wintypes.DWORD), ("dwFillAttribute", wintypes.DWORD),
+                ("dwFlags", wintypes.DWORD), ("wShowWindow", wintypes.WORD), ("cbReserved2", wintypes.WORD),
+                ("lpReserved2", ctypes.c_void_p), ("hStdInput", wintypes.HANDLE), ("hStdOutput", wintypes.HANDLE),
+                ("hStdError", wintypes.HANDLE), ("lpAttributeList", ctypes.c_void_p)]
+
+
+class PROCESS_INFORMATION(ctypes.Structure):
+    _fields_ = [("hProcess", wintypes.HANDLE), ("hThread", wintypes.HANDLE), ("dwProcessId", wintypes.DWORD),
+                ("dwThreadId", wintypes.DWORD)]
+
+
 class UNICODE_STRING(ctypes.Structure):
     _fields_ = [("Length", wintypes.USHORT), ("MaximumLength", wintypes.USHORT), ("Buffer", ctypes.c_void_p)]
 
@@ -215,6 +229,10 @@ SET_INFORMATION = 0x0200
 TERMINATE = 0x0001
 SYNCHRONIZE = 0x00100000
 WM_CLOSE = 0x0010
+STILL_ACTIVE = 259
+CREATE_PROCESS = 0x0080
+PARENT_PROCESS = 0x00020000  # PROC_THREAD_ATTRIBUTE_PARENT_PROCESS
+EXTENDED_STARTUPINFO, UNICODE_ENVIRONMENT = 0x00080000, 0x00000400
 
 
 def _dlls():
@@ -232,6 +250,7 @@ def _dlls():
     k32.QueryFullProcessImageNameW.argtypes = [H, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
     k32.GetProcessTimes.argtypes = [H] + [ctypes.POINTER(ctypes.c_ulonglong)] * 4
     k32.K32GetProcessMemoryInfo.argtypes = [H, ctypes.POINTER(PROCESS_MEMORY_COUNTERS), wintypes.DWORD]
+    k32.GetExitCodeProcess.argtypes = [H, ctypes.POINTER(wintypes.DWORD)]
     k32.GetPriorityClass.argtypes = [H]
     k32.SetPriorityClass.argtypes = [H, wintypes.DWORD]
     k32.TerminateProcess.argtypes = [H, wintypes.UINT]
@@ -309,11 +328,15 @@ class Systeme:
         return self.k32.OpenProcess(access, False, pid)
 
     def created(self, pid):
-        """Date de création (identifie un processus de façon sûre : un numéro peut être réutilisé)."""
+        """Date de création (identifie un processus de façon sûre : un numéro peut être réutilisé). None s'il est terminé :
+        Windows le garde encore tant qu'un autre logiciel (antivirus, overlay) tient une référence vers lui."""
         handle = self._open(pid, QUERY_LIMITED)
         if not handle:
             return None
         try:
+            code = wintypes.DWORD()
+            if self.k32.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value != STILL_ACTIVE:
+                return None
             c, e, k, u = (ctypes.c_ulonglong() for _ in range(4))
             if self.k32.GetProcessTimes(handle, ctypes.byref(c), ctypes.byref(e), ctypes.byref(k), ctypes.byref(u)):
                 return c.value
@@ -535,10 +558,76 @@ class Systeme:
 
     # ------------------------------------------------------------------ ouverture sans élévation
     def launch(self, folder, items) -> None:
-        """Ouvre des programmes avec les droits ordinaires de la session, même si RegTweaker est administrateur :
-        un programme ouvert directement hériterait de ses droits. L'Explorateur, qui tourne sans élévation, ouvre
-        à sa place un raccourci préparé ici (ou l'application du Microsoft Store par son identifiant).
+        """Ouvre des programmes avec les droits ordinaires de la session, même si RegTweaker est administrateur : un
+        programme ouvert directement hériterait de ses droits. Chacun est ouvert au nom du bureau de la session ; si
+        Windows le refuse, l'Explorateur ouvre à sa place un raccourci préparé ici.
         items : [{"target", "args", "cwd"} ou {"aumid"}]."""
+        shell = self.shell_pid()
+        items = [item for item in items if not (shell and self.open_as_child_of(shell, *self._command(item)))]
+        if items:
+            self._launch_shortcuts(folder, items)
+
+    def shell_pid(self) -> int:
+        """Le processus du bureau : il porte les droits ordinaires de la personne devant l'écran."""
+        pid = wintypes.DWORD()
+        self.u32.GetShellWindow.restype = wintypes.HWND
+        hwnd = self.u32.GetShellWindow()
+        if hwnd:
+            self.u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return pid.value
+
+    @staticmethod
+    def _command(item) -> tuple:
+        if item.get("aumid"):
+            return f'"{externe.tool("explorer")}" shell:AppsFolder\\{item["aumid"]}', None
+        return f'"{item["target"]}" {item.get("args") or ""}'.strip(), item.get("cwd") or None
+
+    def open_as_child_of(self, parent: int, command: str, cwd=None) -> int:
+        """Crée le processus comme si `parent` l'avait ouvert : il en reçoit les droits et l'environnement
+        (PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, documenté par Microsoft). Retourne son numéro, 0 si Windows refuse."""
+        k32, void = self.k32, ctypes.c_void_p
+        userenv = externe.dll("userenv")
+        k32.InitializeProcThreadAttributeList.argtypes = [void, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_size_t)]
+        k32.UpdateProcThreadAttribute.argtypes = [void, wintypes.DWORD, ctypes.c_size_t, void, ctypes.c_size_t, void, void]
+        k32.DeleteProcThreadAttributeList.argtypes = [void]
+        k32.CreateProcessW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, void, void, wintypes.BOOL, wintypes.DWORD, void,
+                                       wintypes.LPCWSTR, void, ctypes.POINTER(PROCESS_INFORMATION)]
+        self.adv.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        userenv.CreateEnvironmentBlock.argtypes = [ctypes.POINTER(void), wintypes.HANDLE, wintypes.BOOL]
+        userenv.DestroyEnvironmentBlock.argtypes = [void]
+        handle = wintypes.HANDLE(self._open(parent, CREATE_PROCESS | QUERY_LIMITED))
+        if not handle:
+            return 0
+        token, block, size = wintypes.HANDLE(), void(), ctypes.c_size_t()
+        try:
+            if self.adv.OpenProcessToken(handle, 0x0008 | 0x0002, ctypes.byref(token)):  # TOKEN_QUERY | TOKEN_DUPLICATE
+                userenv.CreateEnvironmentBlock(ctypes.byref(block), token, False)
+            k32.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(size))
+            attributes = ctypes.create_string_buffer(size.value)
+            if not k32.InitializeProcThreadAttributeList(attributes, 1, 0, ctypes.byref(size)):
+                return 0
+            try:
+                if not k32.UpdateProcThreadAttribute(attributes, 0, PARENT_PROCESS, ctypes.byref(handle), ctypes.sizeof(handle), None, None):
+                    return 0
+                startup, made = STARTUPINFOEXW(), PROCESS_INFORMATION()
+                startup.cb, startup.lpAttributeList = ctypes.sizeof(startup), ctypes.addressof(attributes)
+                cwd = cwd if cwd and os.path.isdir(cwd) else None
+                if not k32.CreateProcessW(None, ctypes.create_unicode_buffer(command), None, None, False,
+                                          EXTENDED_STARTUPINFO | UNICODE_ENVIRONMENT, block, cwd, ctypes.byref(startup), ctypes.byref(made)):
+                    return 0
+                k32.CloseHandle(made.hThread)
+                k32.CloseHandle(made.hProcess)
+                return made.dwProcessId
+            finally:
+                k32.DeleteProcThreadAttributeList(attributes)
+        finally:
+            if block:
+                userenv.DestroyEnvironmentBlock(block)
+            if token:
+                k32.CloseHandle(token)
+            k32.CloseHandle(handle)
+
+    def _launch_shortcuts(self, folder, items) -> None:
         os.makedirs(folder, exist_ok=True)
         shortcuts, opens = [], []
         for index, item in enumerate(items):
@@ -549,20 +638,31 @@ class Systeme:
             shortcuts.append((link, item["target"], item.get("args") or "", item.get("cwd") or ""))
             opens.append(link)
         if shortcuts:
-            quote = lambda s: "'" + str(s).replace("'", "''") + "'"  # chaîne PowerShell littérale
+            quote = _powershell_text
             script = "$w = New-Object -ComObject WScript.Shell\n" + "".join(
                 f"$s = $w.CreateShortcut({quote(link)}); $s.TargetPath = {quote(target)}; "
                 f"$s.Arguments = {quote(args)}; $s.WorkingDirectory = {quote(cwd)}; $s.Save()\n"
                 for link, target, args, cwd in shortcuts)
-            subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", "-"], input=script,
-                           text=True, capture_output=True, timeout=30, creationflags=NO_WINDOW)
+            subprocess.run([externe.tool("powershell"), "-NoProfile", "-NonInteractive", "-Command", "-"], input=script,
+                           text=True, encoding="ascii", capture_output=True, timeout=30, creationflags=NO_WINDOW)
+            if not all(os.path.isfile(link) for link, *_ in shortcuts):
+                raise OSError("Windows n'a pas créé le raccourci d'ouverture")
         for target in opens:
-            subprocess.Popen(["explorer.exe", target], creationflags=NO_WINDOW)
+            subprocess.Popen([externe.tool("explorer"), target], creationflags=NO_WINDOW)
 
 
 # ======================================================================
 # Moteur
 # ======================================================================
+def _powershell_text(text) -> str:
+    """Chaîne PowerShell littérale, en ASCII : un accent du chemin (C:\\Users\\Jérôme) serait abîmé en passant par l'entrée
+    du programme, dont le codage dépend du PC."""
+    parts = re.split(r"([^\x20-\x7e]+)", str(text))
+    units = lambda part: [int.from_bytes(pair, "little") for pair in zip(*[iter(part.encode("utf-16-le"))] * 2)]
+    return "(" + "+".join("+".join(f"[string][char]{u}" for u in units(part)) if i % 2 else
+                          "'" + part.replace("'", "''") + "'" for i, part in enumerate(parts)) + ")"
+
+
 def _split_cmdline(cmdline: str) -> str:
     """Arguments d'une ligne de commande, sans le programme lui-même."""
     text = (cmdline or "").strip()
@@ -655,12 +755,14 @@ class Partie:
         """Au lancement : une partie non terminée (RegTweaker fermé, PC éteint) reste à rétablir."""
         try:
             with open(self.journal_file, encoding="utf-8") as f:
-                self.journal = json.load(f)
+                journal = json.load(f)
         except FileNotFoundError:
             return False
         except (OSError, ValueError):
-            self.journal = None
             return False
+        if not isinstance(journal, dict) or not isinstance(journal.get("closed"), list):
+            return False
+        self.journal = journal
         self.state = "interrupted"
         return True
 
@@ -906,7 +1008,11 @@ class Partie:
             if app and app.quit and t["target"]:
                 quits.append({"target": t["target"], "args": " ".join(app.quit), "cwd": t["cwd"]})
         if quits:
-            self.sys.launch(self.links_dir, quits)
+            try:
+                self.sys.launch(self.links_dir, quits)
+            except (OSError, subprocess.SubprocessError) as error:  # la suite les ferme autrement
+                self.log("warn", f"Fermeture par l'application elle-même impossible ({error}).")
+                quits = []
         # 2. la croix de chaque fenêtre
         windows = self.sys.windows()
         for t in live:
@@ -1200,11 +1306,11 @@ class Partie:
     def _reopen(self, j, problems) -> int:
         if not j.get("options", {}).get("reopen"):
             return 0
-        if j.get("boot") != self.sys.boot_time():
+        if abs((j.get("boot") or 0) - self.sys.boot_time()) > 2:  # Windows recale l'heure : une minute d'écart est possible
             j["notes"] = j.get("notes", []) + ["Le PC a redémarré depuis : les applications n'ont pas été rouvertes."]
             return 0
         running = {name for _, _, name in self.sys.processes()}
-        items, names = [], []
+        items, names, wanted = [], [], []
         for c in j.get("closed", []):
             if c.get("state") != "fermé" or not c.get("reopen"):
                 continue
@@ -1215,6 +1321,7 @@ class Partie:
             items.append({"aumid": c["aumid"]} if c.get("aumid") else
                          {"target": c["target"], "args": c.get("args", ""), "cwd": c.get("cwd", "")})
             names.append(c["name"])
+            wanted.append(process)
         if not items:
             return 0
         try:
@@ -1222,8 +1329,20 @@ class Partie:
         except (OSError, subprocess.SubprocessError) as error:
             problems.append(f"Réouverture : {error}")
             return 0
-        self.log("ok", "✓ Rouvert : " + ", ".join(names) + ".")
-        return len(items)
+        missing = wanted
+        for _ in range(40):  # dix secondes : une application peut être lente à s'ouvrir
+            running = {name for _, _, name in self.sys.processes()}
+            missing = [p for p in wanted if not any(x in running for x in p)]
+            if not missing:
+                break
+            self.sleep(0.25)
+        lost = [n for n, p in zip(names, wanted) if p in missing]
+        if lost:
+            problems.append(f"À rouvrir vous-même : {', '.join(lost)}")
+        back = [n for n in names if n not in lost]
+        if back:
+            self.log("ok", "✓ Rouvert : " + ", ".join(back) + ".")
+        return len(back)
 
     def live(self):
         return self._live

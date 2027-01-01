@@ -3,8 +3,9 @@
 """
 RegTweaker — réglages Windows simples, sauvegardés et réversibles, par HellOptimizer.fr
 
-  * chaque réglage est un interrupteur qui reflète l'état réel du PC et s'applique tout de suite ;
-  * la valeur d'origine est sauvegardée avant toute écriture : tout peut être annulé (ou exporté en .reg) ;
+  * chaque réglage est un interrupteur qui reflète l'état réel du PC et s'applique tout de suite, en entier ou pas du tout ;
+  * la valeur d'origine est sauvegardée avant toute écriture : tout peut être annulé, action par action ou d'un coup ;
+  * la page Réparer remet les valeurs de Windows que d'autres logiciels d'optimisation ont abîmées ;
   * outils du quotidien : applications au démarrage et nettoyage de disque ;
   * interface HTML/CSS affichée dans une fenêtre native (WebView2, pywebview).
 """
@@ -26,38 +27,41 @@ import webbrowser
 from datetime import datetime
 
 from rtcore import APP_NAME, APP_VERSION, DOWNLOAD_URL, REPO, SITE_URL, SUPPORT_URL
-from rtcore import bilan, miseajour, overlays, partage, partie
+from rtcore import bilan, ecriture, externe, miseajour, overlays, partage, partie, profils, reparer, session
+from rtcore import startup as demarrage
 from rtcore.backup import BackupStore
 from rtcore.catalog import (
-    Change,
     ACCESS,
     CATEGORIES,
-    DELETE,
     DESKTOP,
+    EXPLORER,
     MOUSE,
     REBOOT,
     RESTART_LABELS,
     SESSION,
+    Change,
+    apply_ops,
     build_catalog,
+    revert_ops,
     tweak_details,
+    tweak_guide,
+    tweak_names,
     tweak_status,
 )
 from rtcore.cleanup import ITEMS as CLEANUP_ITEMS
 from rtcore.cleanup import clean as clean_item
+from rtcore.cleanup import previous_windows
 from rtcore.cleanup import scan as scan_item
+from rtcore.historique import Historique
 from rtcore.registry import (
     data_to_json,
     delete_tree,
-    delete_value,
     describe_os_error,
-    prune_empty_keys,
     read_data,
     read_value,
     short_key,
-    values_equal,
-    write_value,
+    use_user,
 )
-from rtcore.startup import ApprovedRef, is_enabled, list_items, set_enabled
 from rtcore.suivi import Suivi
 from rtcore.system import (
     broadcast_setting_change,
@@ -70,11 +74,13 @@ from rtcore.system import (
     reboot,
     refresh_explorer,
     relaunch_as_admin,
+    restart_explorer,
     set_accessibility_flags,
     set_hover_time,
     set_menu_delay,
     set_min_animate,
     set_mouse,
+    shell_started,
     windows_build,
     windows_label,
     windows_version,
@@ -89,15 +95,39 @@ def current_user() -> str:
 
 
 class AppPaths:
-    def __init__(self):
-        root = os.getenv("REGTWEAKER_DATA_DIR") or os.path.join(os.getenv("APPDATA", os.path.expanduser("~")), APP_NAME)
-        safe_user = re.sub(r"[^A-Za-z0-9._-]+", "_", current_user())
+    def __init__(self, user: str, roaming: str = ""):
+        appdata = roaming or os.getenv("APPDATA", os.path.expanduser("~"))
+        root = os.getenv("REGTWEAKER_DATA_DIR") or os.path.join(appdata, APP_NAME)
+        safe_user = re.sub(r"[^A-Za-z0-9._-]+", "_", user)
         self.root = root
         self.backup_dir = os.path.join(root, "startup_backup")  # emplacement conservé depuis la v1
         self.backup_file = os.path.join(self.backup_dir, f"startup_values_{safe_user}.json")
         self.log_dir = os.path.join(root, "logs")
+        self.preferences = os.path.join(root, "preferences.json")
         for path in (self.backup_dir, self.log_dir):
             os.makedirs(path, exist_ok=True)
+
+
+class Preferences:
+    """Petits choix gardés d'un lancement à l'autre. Un fichier absent ou abîmé remet les valeurs de départ."""
+
+    DEFAULTS = {"version": "", "restore_point": True, "ignored": []}
+
+    def __init__(self, path: str):
+        self.path, self.values = path, dict(self.DEFAULTS)
+        try:
+            with open(path, encoding="utf-8") as handle:
+                saved = json.load(handle)
+            self.values.update({k: saved[k] for k, v in self.DEFAULTS.items() if isinstance(saved.get(k), type(v))})
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    def set(self, **values):
+        self.values.update(values)
+        temporary = self.path + ".tmp"
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(self.values, handle, ensure_ascii=False, indent=1)
+        os.replace(temporary, self.path)
 
 
 def setup_file_logger(log_dir: str) -> logging.Logger:
@@ -131,25 +161,36 @@ class Controller:
     def __init__(self, admin: bool):
         self.admin = admin
         self.build = windows_build()
-        self.paths = AppPaths()
+        # élévation avec le mot de passe d'un autre compte : les réglages vont à l'utilisateur de la session
+        self.other = session.other_user() if admin else None
+        self.user = self.other["name"] if self.other else current_user()
+        roaming = ""
+        if self.other:
+            use_user(self.other["sid"])
+            demarrage.use_profile(self.other["profile"])
+            roaming = demarrage.user_folder("APPDATA") if self.other["profile"] else ""
+        self.paths = AppPaths(self.user, roaming)
         self.file_log = setup_file_logger(self.paths.log_dir)
-        self.backup = BackupStore(self.paths.backup_file, current_user())
+        self.prefs = Preferences(self.paths.preferences)
+        self.backup = BackupStore(self.paths.backup_file, self.user)
         self.suivi = Suivi(self.paths.root)
+        self.historique = Historique(self.paths.root)
         self.catalog = build_catalog(self.build)
         self.by_id = {t.id: t for t in self.catalog}
         self.catalog_idents = {c.ident for t in self.catalog for c in t.changes}
         self.sources = {c.ident: t.name for t in self.catalog for c in t.changes}
         self.statuses = {t.id: "unknown" for t in self.catalog}
-        self.pending = {SESSION: set(), REBOOT: set()}
-        self.restore_point = {"enabled": admin, "done": False}
+        self.pending = {EXPLORER: [], SESSION: [], REBOOT: []}
+        self.restore_point = {"enabled": admin and self.prefs.values["restore_point"], "done": False}
         self.startup_items = {}
         self.last_bilan = []
+        self.repair = None
         self.legacy_count = 0
         self.started = False
         self.window = None
         self.events = queue.Queue()
         self.jobs = queue.Queue()
-        self.history = collections.deque(maxlen=300)
+        self.log_lines = collections.deque(maxlen=300)
         self._job_depth = 0
         self._seq = 0
         self.on_page_ready = None
@@ -166,7 +207,7 @@ class Controller:
         self.file_log.log({"error": logging.ERROR, "warn": logging.WARNING}.get(level, logging.INFO), text)
         self._seq += 1
         entry = {"seq": self._seq, "level": level, "text": text, "time": datetime.now().strftime("%H:%M:%S")}
-        self.history.append(entry)
+        self.log_lines.append(entry)
         self.emit("log", **entry)
 
     def drain(self):
@@ -227,11 +268,30 @@ class Controller:
             "recommended": t.recommended,
             "advanced": t.advanced,
             "hklm": t.hklm,
-            "details": tweak_details(t),
+            "names": tweak_names(t),
+            "guide": tweak_guide(t),
+            "isNew": t.new,
+            "settings": t.settings[0] if t.settings else None,
         }
 
-    def pending_info(self):
-        return {"session": len(self.pending[SESSION]), "reboot": len(self.pending[REBOOT])}
+    def details(self, tweak_id):
+        tweak = self.by_id.get(tweak_id)
+        return tweak_details(tweak, self.backup.entry_for) if tweak else []
+
+    def push_pending(self):
+        """Ce qui attend l'Explorateur, une reconnexion ou un redémarrage, relu dans l'historique : rien n'est oublié quand
+        on ferme RegTweaker, et un réglage remis comme avant n'attend plus rien."""
+        since = {}
+        for level, moment in ((EXPLORER, shell_started), (SESSION, session.logon_time), (REBOOT, session.boot_time)):
+            try:
+                since[level] = moment()
+            except (OSError, AttributeError, ValueError):
+                since[level] = None
+        self.pending = {level: self.historique.waiting(level, moment) for level, moment in since.items()}
+        if self.other:  # relancer l'Explorateur d'ici ouvrirait le bureau sous le compte administrateur
+            self.pending[SESSION] = list(dict.fromkeys(self.pending[SESSION] + self.pending[EXPLORER]))
+            self.pending[EXPLORER] = []
+        self.emit("pending", **self.pending)
 
     def backup_info(self):
         info = self.backup.stats()
@@ -242,7 +302,10 @@ class Controller:
         return {
             "app": {"name": APP_NAME, "version": APP_VERSION, "site": SITE_URL, "repo": REPO, "download": DOWNLOAD_URL},
             "admin": self.admin,
-            "user": current_user(),
+            "user": self.user,
+            "otherUser": self.other["name"] if self.other else None,
+            "managed": reparer.managed(),
+            "profils": {"pcs": profils.PCS, "envies": profils.ENVIES},
             "windows": windows_label(self.build),
             "build": self.build,
             "theme": "light" if light_theme() else "dark",
@@ -250,10 +313,16 @@ class Controller:
             "tweaks": [self.tweak_public(t) for t in self.catalog],
             "statuses": self.statuses,
             "backup": self.backup_info() if self.backup.data else None,
-            "pending": self.pending_info(),
+            "pending": self.pending,
             "restorePoint": self.restore_point,
             "cleanupItems": [dict(item, locked=item["admin"] and not self.admin) for item in CLEANUP_ITEMS],
-            "history": list(self.history),
+            "log": list(self.log_lines),
+            "historique": self.historique.public(),
+            "repair": self.repair,
+            "ignored": self.prefs.values["ignored"],
+            "seenVersion": self.prefs.values["version"],
+            "returning": os.path.exists(self.backup.path),
+            "previousWindows": previous_windows(),
             "partie": self.partie.public(),
             "suivi": self.suivi.public(),
         }
@@ -269,6 +338,18 @@ class Controller:
 
     def push_suivi(self):
         self.emit("suivi", **self.suivi.public())
+
+    def push_history(self):
+        self.emit("historique", items=self.historique.public())
+        self.push_pending()
+
+    def _note(self, kind, label, changes=(), extern=(), **more):
+        """Ajoute l'action à l'historique ; un disque plein ne doit pas bloquer un réglage déjà fait."""
+        try:
+            return self.historique.add(kind, label, changes, extern, **more)
+        except OSError as error:
+            self.log("warn", f"Historique non enregistré : {error}")
+            return None
 
     def _follow(self, action, *args):
         """Le suivi est un confort : un disque plein ou un fichier verrouillé ne doit jamais bloquer un réglage."""
@@ -294,15 +375,20 @@ class Controller:
         finally:
             self.emit("ready")  # l'écran de démarrage ne reste jamais bloqué, même en cas d'erreur
 
-    def _init_state(self):
+    def _init_state(self, background=True):
         self.log(
             "info",
             f"{APP_NAME} {APP_VERSION} — {windows_label(self.build)} (build {self.build}), session de "
-            f"{current_user()}{' (administrateur)' if self.admin else ' (mode limité)'}.",
+            f"{self.user}{' (administrateur)' if self.admin else ' (mode limité)'}.",
         )
+        if self.other:
+            self.log("info", "RegTweaker tourne sous un autre compte : les réglages vont à l'utilisateur de la session.")
+        self.historique.load()
         try:
             if self.backup.load():
                 self.log("info", f"Sauvegarde chargée : {self.backup.stats()['captured']} valeurs d'origine.")
+                if self.backup.recovered:
+                    self.log("warn", "Le fichier de sauvegarde était abîmé : sa copie précédente a été reprise.")
                 if self.backup.migrated_from:
                     self.log(
                         "dim",
@@ -328,16 +414,21 @@ class Controller:
             self.log("warn", f"{len(failed)} valeur(s) illisible(s) sans droits administrateur.")
         self.push_statuses()
         self.push_backup()
+        self.push_history()
         self.suivi.load()
-        self._follow(self.suivi.start, self.statuses, windows_version())
+        seen = dict(self.statuses)
+        if externe.hibernate_read() == "reste":  # coupée par une version qui laissait le fichier : rien n'a été remis par Windows
+            seen["hibernate"] = "on"
+        self._follow(self.suivi.start, seen, windows_version())
         if self.suivi.drift:
             names = ", ".join(self.by_id[i].name for i in self.suivi.drift)
             self.log("warn", f"{len(self.suivi.drift)} réglage(s) ne sont plus en marche depuis le dernier passage : {names}.")
         self.push_suivi()
         if self.partie.state == "interrupted":
             self.log("warn", f"{partie.NOM} : la dernière partie n'a pas été terminée, tout reste à rétablir.")
-        threading.Thread(target=self.refresh_startup, daemon=True).start()
-        threading.Thread(target=self.scan_cleanup, daemon=True).start()
+        if background:  # relevés en lecture seule, hors de la file de travail
+            for scan in (self.refresh_startup, self.scan_cleanup, self.refresh_repair):
+                threading.Thread(target=scan, daemon=True).start()
 
     # ------------------------------------------------------------------ point de restauration
     def ensure_restore_point(self):
@@ -364,51 +455,52 @@ class Controller:
 
     # ------------------------------------------------------------------ réglages
     def _apply(self, tweak):
+        """Met un réglage en marche. Retourne (message d'erreur, changements du registre, changements par commande)."""
         _, failed = self.backup.ensure(tweak.changes, self.sources)
         self.backup.save()
-        errors = []
-        for change in tweak.changes:
-            label = change.name or "(par défaut)"
-            if change.ident in failed:
-                errors.append(f"{label} : valeur d'origine illisible, rien n'a été modifié")
-                continue
-            try:
-                write_value(change.key, change.name, change.type, change.value)
-            except OSError as error:
-                errors.append(f"{label} : {describe_os_error(error)}")
-        return errors
+        if failed:
+            return "valeur d'origine illisible, rien n'a été modifié", [], []
+        extern, error = self._commands([(i, on) for i, on, _ in tweak.extern])
+        if error:
+            return error, [], []
+        changes, error = ecriture.apply(apply_ops(tweak))
+        if error and extern:
+            externe.undo(extern)
+            extern = []
+        return error, changes, extern
 
     def _revert(self, tweak):
-        """Désactive : valeur d'origine si elle différait du réglage, sinon valeur par défaut de Windows."""
+        """Arrête un réglage : valeur d'origine si elle différait du réglage, sinon valeur par défaut de Windows."""
         self.backup.ensure(tweak.changes, self.sources)
         self.backup.save()
-        errors = []
-        for change in tweak.changes:
-            label = change.name or "(par défaut)"
-            entry = self.backup.entry_for(change)
-            try:
-                original = BackupStore.original_value(entry)
-                same_as_tweak = bool(entry and entry.get("exists")) and values_equal(
-                    change.type, original, change.value
-                )
-                if entry and entry.get("captured") and not same_as_tweak:
-                    ok, message = BackupStore.restore_entry(entry)
-                    if not ok:
-                        errors.append(f"{label} : {message}")
-                elif change.default is DELETE:
-                    delete_value(change.key, change.name)
-                    if entry and entry.get("ancestor"):
-                        prune_empty_keys(change.key, entry["ancestor"])
-                else:
-                    write_value(change.key, change.name, change.type, change.default)
-            except OSError as error:
-                errors.append(f"{label} : {describe_os_error(error)}")
+        # la commande d'abord : remettre HibernateEnabled suffirait à faire croire que la veille prolongée est revenue
+        extern, error = self._commands([(i, off) for i, _, off in tweak.extern])
+        if error:
+            return error, [], []
+        changes, error = ecriture.apply(revert_ops(tweak, self.backup.entry_for))
+        if error:
+            externe.undo(extern)
+            return error, [], []
         if tweak.off_delete_tree:
             try:
                 delete_tree(tweak.off_delete_tree)
-            except OSError as error:
-                errors.append(f"{short_key(tweak.off_delete_tree)} : {describe_os_error(error)}")
-        return errors
+            except OSError as problem:
+                self.log("warn", f"{short_key(tweak.off_delete_tree)} : {describe_os_error(problem)}")
+        return "", changes, extern
+
+    @staticmethod
+    def _commands(wanted):
+        """Réglages faits par une commande de Windows : (changements, message d'erreur). Tout ou rien, là aussi."""
+        done = []
+        for ident, value in wanted:
+            try:
+                made = externe.change(ident, value)
+            except (OSError, ValueError) as error:
+                externe.undo(done)
+                return [], f"{ident} : {describe_os_error(error)}"
+            if made:
+                done.append(made)
+        return done, ""
 
     def _live_apply(self, tweak):
         """Applique tout de suite dans la session ce qui peut l'être (sans reconnexion)."""
@@ -432,27 +524,33 @@ class Controller:
             elif tweak.live == "effects":
                 set_min_animate(str(read_data(DESKTOP + r"\WindowMetrics", "MinAnimate", "1")) != "0")
                 broadcast_setting_change("ImmersiveColorSet")
+            elif tweak.live == "theme":
+                broadcast_setting_change("ImmersiveColorSet")
+                self.emit("theme", theme="light" if light_theme() else "dark")
             elif tweak.live == "explorer":
                 refresh_explorer()
         except (OSError, ValueError, TypeError) as error:
             self.log("warn", f"{tweak.name} : application immédiate impossible ({error}), effet à la reconnexion.")
 
-    def _after_change(self, tweak, errors, on, quiet=False):
+    def _set(self, tweak, on, quiet=False, kind="reglage"):
+        """Change un réglage, le note dans l'historique et prévient l'interface. Retourne True si tout s'est bien passé."""
+        error, changes, extern = self._apply(tweak) if on else self._revert(tweak)
+        action = self._note(kind, tweak.name, changes, extern, ref=tweak.id, on=on, restart=tweak.restart)
         if tweak.live:
             self._live_apply(tweak)
         status = tweak_status(tweak)
         self.statuses[tweak.id] = status
-        if tweak.restart:
-            self.pending[tweak.restart].add(tweak.id)
-            self.emit("pending", **self.pending_info())
-        if errors:
-            self.log("error", f"✗ {tweak.name} — " + " ; ".join(errors))
+        if error and tweak.settings:
+            error = f"Windows protège ce réglage contre les logiciels. Il se fait dans {tweak.settings[1]}."
+        if error:
+            self.log("error", f"✗ {tweak.name} — {error}")
         else:
             when = f" ({RESTART_LABELS[tweak.restart].lower()})" if tweak.restart else ""
             self.log("ok", f"✓ {tweak.name} : {'activé' if on else 'désactivé'}{when}.")
             self._follow(self.suivi.mark, tweak.id, on)
             self.push_suivi()
-        self.emit("tweak", id=tweak.id, status=status, error=" ; ".join(errors) if errors else None, quiet=quiet)
+        self.emit("tweak", id=tweak.id, status=status, error=error or None, quiet=quiet, action=action["id"] if action else None, on=on)
+        return not error
 
     def task_set_tweak(self, tweak_id, on):
         tweak = self.by_id.get(tweak_id)
@@ -462,44 +560,126 @@ class Controller:
             self.emit("tweak", id=tweak.id, status=self.statuses.get(tweak.id), error="Droits administrateur requis.")
             return
         self.ensure_restore_point()
-        errors = self._apply(tweak) if on else self._revert(tweak)
-        self._after_change(tweak, errors, on)
+        self._set(tweak, on)
+        self.push_history()
 
-    def task_apply_recommended(self):
-        todo = [
-            t for t in self.catalog if t.recommended and self.statuses.get(t.id) != "on" and (self.admin or not t.hklm)
-        ]
-        done, failed = [], []
-        if todo:
-            with self.job("Activation des réglages recommandés…"):
-                self.ensure_restore_point()
-                for index, tweak in enumerate(todo, start=1):
-                    self.progress(index - 1, len(todo), tweak.name)
-                    errors = self._apply(tweak)
-                    self._after_change(tweak, errors, True, quiet=True)
-                    (failed if errors else done).append(tweak.name)
-                self.progress(len(todo), len(todo), "Terminé")
-        self.emit("result", action="recommended", ok=len(done), failed=len(failed), names=done)
-
-    def task_apply_selection(self, ids, action="import", label="Activation des réglages importés…"):
-        """Réglages lus dans un fichier exporté, ou remis par Windows depuis le dernier passage : seuls ceux qui ne
-        sont pas déjà en marche sont activés."""
-        todo = [
-            self.by_id[i]
-            for i in ids
-            if i in self.by_id and self.statuses.get(i) != "on" and (self.admin or not self.by_id[i].hklm)
-        ]
+    def _batch(self, todo, label, action):
+        """Plusieurs réglages d'affilée : un seul point de restauration, une seule ligne de résultat."""
         done, failed = [], []
         if todo:
             with self.job(label):
                 self.ensure_restore_point()
                 for index, tweak in enumerate(todo, start=1):
                     self.progress(index - 1, len(todo), tweak.name)
-                    errors = self._apply(tweak)
-                    self._after_change(tweak, errors, True, quiet=True)
-                    (failed if errors else done).append(tweak.name)
+                    (done if self._set(tweak, True, quiet=True) else failed).append(tweak.name)
                 self.progress(len(todo), len(todo), "Terminé")
+            self.push_history()
         self.emit("result", action=action, ok=len(done), failed=len(failed), names=done)
+
+    def _available(self, ids):
+        return [self.by_id[i] for i in ids
+                if i in self.by_id and self.statuses.get(i) != "on" and (self.admin or not self.by_id[i].hklm)]
+
+    def task_apply_recommended(self):
+        self._batch(self._available([t.id for t in self.catalog if t.recommended]), "Activation des réglages recommandés…",
+                    "recommended")
+
+    def task_apply_selection(self, ids, action="import", label="Activation des réglages importés…"):
+        """Réglages lus dans un fichier exporté, choisis avec l'aide ou remis par Windows depuis le dernier passage :
+        seuls ceux qui ne sont pas déjà en marche sont activés."""
+        self._batch(self._available(ids), label, action)
+
+    # ------------------------------------------------------------------ historique
+    def task_undo_action(self, ident):
+        """Annule une seule action. Ce qui a été changé depuis, par vous ou par Windows, n'est pas écrasé."""
+        action = self.historique.get(ident)
+        if action is None or action.get("undone"):
+            return
+        label = action["label"]
+        kept, error = [], ""
+        try:
+            _, kept = externe.undo(action.get("extern") or [])
+        except (OSError, ValueError) as problem:
+            error = describe_os_error(problem)
+        if not error:
+            result = ecriture.undo(action["changes"])
+            kept, error = result["kept"] + kept, result["error"]
+        if error:
+            self.log("error", f"✗ Annulation de « {label} » : {error}")
+            self.emit("toast", level="error", text=f"« {label} » n'a pas pu être annulé : {error}")
+        else:
+            self._follow(self.historique.mark_undone, action)
+            self.log("ok", f"✓ Annulé : {label}." + (f" Laissé tel quel, car changé depuis : {', '.join(kept)}." if kept else ""))
+            self.emit("toast", level="info" if kept else "ok",
+                      text=f"Annulé : {label}." + (" Une partie a changé depuis et n'a pas été touchée." if kept else ""))
+        tweak = self.by_id.get(action.get("ref"))
+        if tweak:
+            if tweak.live:
+                self._live_apply(tweak)
+            if not error:
+                self._follow(self.suivi.mark, tweak.id, tweak_status(tweak) == "on")
+                self.push_suivi()
+        self.push_statuses()
+        self.push_history()
+        if action["kind"] == "demarrage":
+            self.refresh_startup()
+        if action["kind"] == "reparation":
+            self.refresh_repair()
+
+    # ------------------------------------------------------------------ réparer
+    def refresh_repair(self):
+        """Relevé en lecture seule des réglages laissés par d'autres logiciels."""
+        try:
+            skip = [(e["key"], e["value_name"]) for e in self.backup.legacy_entries(self.catalog_idents)
+                    if e.get("captured") and self._differs_from_backup(e)]  # déjà proposés dans « Anciens réglages »
+            self.repair = reparer.scan(self.admin, skip)
+            found = ", ".join(i["id"] for i in self.repair["items"]) or "aucun"
+            self.file_log.info(f"Réparer : {self.repair['checked']} vérifications, points trouvés : {found}."
+                               + (f" Non vérifié : {' ; '.join(self.repair['unread'])}." if self.repair["unread"] else ""))
+        except Exception as error:  # un relevé ne doit jamais faire tomber l'application
+            self.log("warn", f"Recherche des réglages gênants incomplète : {error!r}")
+            self.repair = {"items": [], "checked": 0, "managed": False, "unread": [str(error)], "levels": reparer.LEVELS}
+        self.emit("repair", **self.repair)
+
+    def leftovers(self):
+        if self.repair is None:
+            return None
+        return sum(1 for i in self.repair["items"] if i["id"] not in self.prefs.values["ignored"])
+
+    def task_repair(self, ids):
+        ids = [i for i in ids if i in reparer.BY_ID]
+        if not ids:
+            return
+        if not self.admin:
+            self.emit("toast", level="error", text="Droits administrateur requis pour réparer.")
+            return
+        ok, failed = [], []
+        with self.job("Retour aux valeurs de Windows…"):
+            self.ensure_restore_point()
+            for index, ident in enumerate(ids, start=1):
+                check = reparer.BY_ID[ident]
+                self.progress(index - 1, len(ids), check.title)
+                try:
+                    changes, extern, error = reparer.fix(ident)
+                except (OSError, ValueError) as problem:
+                    changes, extern, error = [], [], describe_os_error(problem)
+                self._note("reparation", reparer.DONE.get(ident, check.title), changes, extern, ref=ident, restart=check.restart)
+                if error:
+                    failed.append(check.title)
+                    self.log("error", f"✗ {check.title} : {error}")
+                elif changes or extern:
+                    ok.append(check.title)
+                    self.log("ok", f"✓ {reparer.DONE.get(ident, check.title)}.")
+            self.progress(len(ids), len(ids), "Terminé")
+        self.push_history()
+        self.push_statuses()
+        self.emit("result", action="repair", ok=len(ok), failed=len(failed), names=ok)
+        self.refresh_repair()
+
+    def set_ignored(self, ident, ignored):
+        names = [i for i in self.prefs.values["ignored"] if i != ident] + ([ident] if ignored and ident in reparer.BY_ID else [])
+        self._follow(lambda: self.prefs.set(ignored=names))
+        return names
 
     def report_text(self):
         startup = sum(1 for i in self.startup_items.values() if i.get("enabled")) if self.startup_items else None
@@ -513,6 +693,7 @@ class Controller:
             CATEGORIES,
             self.last_bilan,
             startup,
+            (self.repair or {}).get("items"),
         )
 
     def _restore_entries(self, entries, label):
@@ -533,19 +714,42 @@ class Controller:
                     self._live_apply(tweak)
             self.push_statuses()
             self.push_backup()
-        if ok:
-            self.pending[REBOOT].add("restore")
-            self.emit("pending", **self.pending_info())
         self.log("ok" if not fail else "warn", f"{label.rstrip('…')} : {ok} valeur(s) restaurée(s), {fail} échec(s).")
         return ok, fail, skipped
 
     def task_undo_all(self):
+        """Remet chaque valeur d'origine. Les réparations restent : elles s'annulent une par une dans l'historique."""
+        self._undo_commands()
         ok, fail, _ = self._restore_entries(list(self.backup.entries), "Annulation de toutes les modifications…")
         self._power_restore()
+        for action in self.historique.actions:
+            if action["kind"] != "reparation" and not action.get("undone"):
+                self._follow(self.historique.mark_undone, action)
+        self.push_history()
         self.refresh_startup()
         self._follow(self.suivi.reset, self.statuses)
         self.push_suivi()
         self.emit("result", action="undo_all", ok=ok, failed=fail)
+
+    def _undo_commands(self):
+        """Les réglages faits par une commande reviennent à leur premier état connu."""
+        first = {}
+        for action in self.historique.actions:
+            if action["kind"] != "reparation":
+                for item in action.get("extern") or []:
+                    first.setdefault(item["id"], item["before"])
+        for tweak in self.catalog:  # veille prolongée coupée par une version sans historique
+            for ident, on, off in tweak.extern:
+                entry = self.backup.entry_for(tweak.changes[0]) if tweak.changes else None
+                if entry and not tweak.changes[0].matches(BackupStore.original_value(entry)):
+                    first.setdefault(ident, off)
+        for ident, value in first.items():
+            value = "off" if value == "reste" else value
+            try:
+                if externe.change(ident, value):
+                    self.log("ok", f"✓ {ident} : état d'origine rétabli.")
+            except (OSError, ValueError) as error:
+                self.log("error", f"✗ {ident} : {describe_os_error(error)}")
 
     def task_undo_legacy(self):
         entries = self.backup.legacy_entries(self.catalog_idents)
@@ -561,7 +765,7 @@ class Controller:
         """Lecture seule, hors de la file de travail : le bilan ne bloque jamais un réglage en cours."""
         try:
             startup = sum(1 for i in self.startup_items.values() if i.get("enabled")) if self.startup_items else None
-            items = bilan.checks(self.statuses, startup)
+            items = bilan.checks(self.statuses, startup, self.leftovers())
         except Exception as error:  # le bilan ne doit jamais faire tomber l'application
             self.log("warn", f"Bilan de performance incomplet : {error}")
             items = []
@@ -578,7 +782,7 @@ class Controller:
             with open(self._power_file, "w", encoding="utf-8") as f:
                 json.dump({"guid": guid, "name": name}, f)
         target, target_name = bilan.performance_scheme()
-        bilan.set_scheme(target)
+        self._note("alimentation", f"Mode d'alimentation : « {target_name} »", extern=[externe.change("scheme", target)])
         self.log("ok", f"✓ Mode d'alimentation : « {target_name} » (avant : « {name} »).")
 
     def _power_restore(self):
@@ -590,7 +794,7 @@ class Controller:
             bilan.set_scheme(saved["guid"])
             os.remove(self._power_file)
             self.log("ok", f"✓ Mode d'alimentation d'origine rétabli : « {saved.get('name', '')} ».")
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
             self.log("error", f"✗ Mode d'alimentation d'origine non rétabli : {error}")
 
     def _game_mode_on(self):
@@ -598,8 +802,10 @@ class Controller:
         changes = [Change(bilan.GAMEBAR, name, "REG_DWORD", 1) for name in bilan.GAME_MODE_VALUES]
         self.backup.ensure(changes, {c.ident: "Mode Jeu" for c in changes})
         self.backup.save()
-        for c in changes:
-            delete_value(c.key, c.name)
+        done, error = ecriture.apply([ecriture.Op(c.key, c.name, False) for c in changes])
+        if error:
+            raise OSError(error)
+        self._note("reglage", "Mode Jeu réactivé", done)
         self.log("ok", "✓ Mode Jeu réactivé (réglage par défaut de Windows).")
 
     def _fix(self, fix_id):
@@ -608,8 +814,7 @@ class Controller:
         elif fix_id == "game_mode":
             self._game_mode_on()
         elif fix_id in self.by_id:
-            tweak = self.by_id[fix_id]
-            self._after_change(tweak, self._apply(tweak), True, quiet=True)
+            self._set(self.by_id[fix_id], True, quiet=True)
 
     def task_fix(self, fix_ids):
         fix_ids = [f for f in fix_ids if f in ("power", "game_mode") or f in self.by_id]
@@ -628,16 +833,17 @@ class Controller:
                     self.log("error", f"✗ {fix_id} : {error}")
             self.progress(len(fix_ids), len(fix_ids), "Terminé")
             self.push_backup()
+            self.push_history()
         self.refresh_bilan()
 
     # ------------------------------------------------------------------ applications au démarrage
     @staticmethod
     def _startup_public(item):
-        return {k: item[k] for k in ("id", "display", "publisher", "command", "scope", "admin", "enabled")}
+        return {k: item[k] for k in ("id", "kind", "display", "publisher", "command", "scope", "admin", "enabled", "locked", "missing")}
 
     def refresh_startup(self):
         try:
-            items = list_items()
+            items = demarrage.list_items(self.admin)
         except Exception as error:
             self.log("warn", f"Lecture des applications au démarrage impossible : {error}")
             items = []
@@ -648,24 +854,31 @@ class Controller:
         item = self.startup_items.get(item_id)
         if item is None:
             return
-        error = None
+        error, done, extern = "", [], []
         if item["admin"] and not self.admin:
             error = "Droits administrateur requis."
+        elif item["locked"]:
+            error = "Windows impose ce choix par une stratégie."
         else:
-            ref = ApprovedRef(item["approved_key"], item["approved_name"])
-            self.backup.ensure([ref], {ref.ident: f"Démarrage : {item['display']}"}, group="startup")
+            ops, commands = demarrage.toggle(item, enabled)
+            refs = [Change(op.key, op.name, op.type, op.data) for op in ops]
+            self.backup.ensure(refs, {ref.ident: f"Démarrage : {item['display']}" for ref in refs}, group="startup")
             self.backup.save()
+            done, error = ecriture.apply(ops)
+            if not error:
+                extern, error = self._commands(commands)
             try:
-                set_enabled(item, enabled)
-            except OSError as exc:
-                error = describe_os_error(exc)
-            item["enabled"] = is_enabled(item["approved_key"], item["approved_name"])
+                item["enabled"] = demarrage.item_enabled(item)
+            except OSError as problem:
+                error = error or describe_os_error(problem)
             if error:
                 self.log("error", f"✗ Démarrage de {item['display']} : {error}")
             else:
                 state = "se lance au démarrage" if item["enabled"] else "ne se lance plus au démarrage"
                 self.log("ok", f"✓ {item['display']} {state}.")
-        self.emit("startup_item", item=self._startup_public(item), error=error)
+                self._note("demarrage", f"{item['display']} {state}", done, extern, ref=item["id"], on=item["enabled"])
+                self.push_history()
+        self.emit("startup_item", item=self._startup_public(item), error=error or None)
 
     # ------------------------------------------------------------------ nettoyage
     def scan_cleanup(self):
@@ -688,6 +901,19 @@ class Controller:
             self.emit("cleanup_item", **result)
         self.emit("cleanup_done", items=results)
 
+    # ------------------------------------------------------------------ Explorateur
+    def task_restart_explorer(self):
+        if self.other:
+            return
+        with self.job("Redémarrage de l'Explorateur…", "Le bureau et la barre des tâches disparaissent quelques secondes."):
+            ok = restart_explorer(self.partie.sys.processes(), lambda: subprocess.Popen([externe.tool("explorer")]))
+        if ok:
+            self.log("ok", "✓ Explorateur, menu Démarrer et recherche relancés.")
+        else:
+            self.log("warn", "L'Explorateur n'a pas pu être relancé : déconnectez-vous ou redémarrez le PC.")
+        self.push_pending()
+        self.emit("result", action="explorer", ok=1 if ok else 0, failed=0 if ok else 1)
+
     # ------------------------------------------------------------------ priorité au jeu
     def scan_partie(self):
         """Relevé en lecture seule de ce qui est ouvert (applications, fenêtres, jeux)."""
@@ -699,7 +925,12 @@ class Controller:
 
     def task_partie_start(self, choices):
         with self.job(partie.NOM, partie.SOUS_TITRE):
-            result = self.partie.start(choices, progress=self.progress)
+            try:
+                result = self.partie.start(choices, progress=self.progress)
+            except Exception as error:  # rien ne reste fermé ou en pause sans que l'interface le sache
+                self.log("error", f"{partie.NOM} : démarrage interrompu ({error!r}), tout est rétabli.")
+                self.partie.stop()
+                result = {"ok": False, "error": "Le démarrage a échoué. Tout a été rétabli ; le détail est dans le journal."}
         self.emit("partie_state", **self.partie.public())
         self.emit("result", action="partie_start", **result)
         if result.get("ok") and self.partie.options().get("minimize") and self.window:
@@ -764,6 +995,47 @@ class Api:
 
     def undo_all(self):
         self._c.submit(self._c.task_undo_all)
+        return {"ok": True}
+
+    def undo_action(self, ident):
+        self._c.submit(self._c.task_undo_action, int(ident))
+        return {"ok": True}
+
+    def details(self, tweak_id):
+        """Valeurs d'un réglage : écrite, actuelle, d'origine. Lues au moment où l'utilisateur les demande."""
+        return self._c.details(str(tweak_id))
+
+    def profile(self, pc, envies):
+        """Les réglages proposés pour ce type de PC et ces envies ; rien n'est appliqué ici."""
+        return profils.choose(self._c.catalog, str(pc), [str(e) for e in (envies or [])])
+
+    def apply_profile(self, ids):
+        self._c.submit(self._c.task_apply_selection, [str(i) for i in (ids or [])], "profile", "Activation de vos réglages…")
+        return {"ok": True}
+
+    def scan_repair(self):
+        threading.Thread(target=self._c.refresh_repair, daemon=True).start()
+        return {"ok": True}
+
+    def repair(self, ids):
+        self._c.submit(self._c.task_repair, [str(i) for i in (ids or [])])
+        return {"ok": True}
+
+    def ignore_repair(self, ident, ignored):
+        return self._c.set_ignored(str(ident), bool(ignored))
+
+    def open_hosts(self):
+        """Ouvre le fichier hosts dans le Bloc-notes : RegTweaker ne le modifie jamais lui-même."""
+        subprocess.Popen([externe.tool("notepad"), reparer.hosts_path()])
+        return {"ok": True}
+
+    def restart_explorer(self):
+        self._c.submit(self._c.task_restart_explorer)
+        return {"ok": True}
+
+    def seen_version(self):
+        c = self._c
+        c._follow(lambda: c.prefs.set(version=APP_VERSION))
         return {"ok": True}
 
     def reapply(self):
@@ -842,8 +1114,10 @@ class Api:
         return {"ok": True}
 
     def set_restore_point(self, enabled):
-        self._c.restore_point["enabled"] = bool(enabled) and self._c.admin
-        return self._c.restore_point
+        c = self._c
+        c.restore_point["enabled"] = bool(enabled) and c.admin
+        c._follow(lambda: c.prefs.set(restore_point=bool(enabled)))
+        return c.restore_point
 
     def export_backup(self):
         c = self._c
@@ -1010,14 +1284,50 @@ def style_native_window(title: str, light: bool):
     if not hwnd:
         return
     try:
+        dwm = externe.dll("dwmapi")
         dark = ctypes.c_int(0 if light else 1)
         for attribute in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE
-            if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(dark), 4) == 0:
+            if dwm.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(dark), 4) == 0:
                 break
         caption = ctypes.c_int(0x00FFFBFC if light else 0x00381D23)  # COLORREF 0x00BBGGRR : la couleur du menu
-        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption), 4)
+        dwm.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption), 4)
     except Exception:
         pass
+
+
+# ======================================================================
+# Sans fenêtre : pour un script lancé après une réinstallation de Windows
+# ======================================================================
+def headless(apply_path=None, report_path=None, advanced=False) -> int:
+    """Applique un fichier de réglages exporté ou écrit le rapport du PC, sans interface. Code de sortie : 0 si tout est
+    fait, 1 si un réglage a échoué, 2 si le fichier est illisible ou si les droits manquent."""
+    controller = Controller(admin=is_admin())
+    controller._init_state(background=False)
+    code = 0
+    if apply_path:
+        try:
+            found, unknown = partage.read_selection(apply_path, controller.by_id)
+        except ValueError as error:
+            controller.log("error", str(error))
+            return 2
+        ids = [i for i in found if advanced or not controller.by_id[i].advanced]
+        locked = [i for i in ids if controller.by_id[i].hklm and not controller.admin]
+        controller.task_apply_selection(ids)
+        wrong = [i for i in ids if controller.statuses.get(i) != "on"]
+        controller.log("info", f"Fichier appliqué : {len(ids) - len(wrong)} réglage(s) en marche sur {len(ids)}"
+                       + (f", {len(unknown)} inconnu(s) de cette version" if unknown else "") + ".")
+        code = 2 if locked else 1 if wrong else 0
+    if report_path:
+        controller.startup_items = {i["id"]: i for i in demarrage.list_items(controller.admin)}
+        controller.refresh_repair()
+        controller.refresh_bilan()
+        try:
+            with open(report_path, "w", encoding="utf-8-sig") as handle:
+                handle.write(controller.report_text())
+        except OSError as error:
+            controller.log("error", f"Rapport non enregistré : {error}")
+            return 2
+    return code
 
 
 def main(argv=None) -> int:
@@ -1026,12 +1336,20 @@ def main(argv=None) -> int:
     )
     parser.add_argument("--no-elevate", action="store_true", help="ne pas demander l'élévation UAC au démarrage")
     parser.add_argument("--debug", action="store_true", help="active les outils de développement de l'interface")
+    parser.add_argument("--appliquer", metavar="FICHIER", help="active les réglages d'un fichier exporté, sans fenêtre")
+    parser.add_argument("--avances", action="store_true", help="avec --appliquer : active aussi les réglages avancés du fichier")
+    parser.add_argument("--rapport", metavar="FICHIER", help="écrit le rapport de ce PC dans un fichier texte, sans fenêtre")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {APP_VERSION}")
     args = parser.parse_args(argv)
 
     if os.name != "nt":
         print("RegTweaker est conçu pour Windows uniquement.")
         return 1
+    if args.appliquer or args.rapport:  # lancé par un script : jamais de fenêtre ni de demande d'élévation ici
+        if args.appliquer and not session.first_instance("Local\\RegTweaker-HellOptimizer"):
+            print("RegTweaker est déjà ouvert : fermez sa fenêtre, puis relancez la commande.")
+            return 2
+        return headless(args.appliquer, args.rapport, args.avances)
     if not is_admin() and not args.no_elevate and relaunch_as_admin(["--no-elevate"]):
         return 0
     try:
@@ -1040,6 +1358,10 @@ def main(argv=None) -> int:
         native_message(APP_NAME, "Le module pywebview est introuvable.\nInstallez-le : pip install pywebview", 0x10)
         return 1
 
+    title = f"{APP_NAME} — HellOptimizer"
+    if not session.first_instance("Local\\RegTweaker-HellOptimizer"):
+        session.show_window(title)  # une seule fenêtre : deux écriraient dans la même sauvegarde
+        return 0
     controller = Controller(admin=is_admin())
     controller.file_log.info(f"Démarrage de {APP_NAME} {APP_VERSION} (administrateur : {controller.admin}).")
     light = light_theme()
@@ -1053,7 +1375,6 @@ def main(argv=None) -> int:
             x, y = left + (right - left - width) // 2, top + (bottom - top - height) // 2
     except Exception:
         pass
-    title = f"{APP_NAME} — HellOptimizer"
     window = webview.create_window(
         title,
         url=resource_path(os.path.join("ui", "index.html")),
@@ -1062,7 +1383,7 @@ def main(argv=None) -> int:
         height=height,
         x=x,
         y=y,
-        min_size=(980, 620),
+        min_size=(min(980, width), min(620, height)),  # jamais plus grande que l'écran
         background_color="#efebfa" if light else "#1a1629",
         text_select=False,
     )

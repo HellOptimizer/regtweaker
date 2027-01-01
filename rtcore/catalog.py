@@ -8,11 +8,22 @@ Chaque réglage est un interrupteur :
 """
 from __future__ import annotations
 
-import os
 import winreg
 from dataclasses import dataclass
 
-from .registry import WOW64, normalize_key, read_data, read_value, short_key, split_key, values_equal
+from . import externe
+from .ecriture import Op
+from .guides import link
+from .registry import (
+    WOW64,
+    data_from_json,
+    normalize_key,
+    read_data,
+    read_value,
+    short_key,
+    split_key,
+    values_equal,
+)
 from .system import format_size
 
 
@@ -23,10 +34,23 @@ class _Delete:
         return "DELETE"
 
 
-DELETE = _Delete()
+class _Keep:
+    """Valeur d'origine déjà identique au réglage : désactiver n'y touche pas (pilotes, valeurs sans défaut connu)."""
 
-SESSION, REBOOT = "session", "reboot"
-RESTART_LABELS = {None: "Effet immédiat", SESSION: "Après reconnexion", REBOOT: "Après redémarrage"}
+    def __repr__(self):
+        return "KEEP"
+
+
+DELETE = _Delete()
+KEEP = _Keep()
+
+EXPLORER, SESSION, REBOOT = "explorer", "session", "reboot"
+RESTART_LABELS = {
+    None: "Effet immédiat",
+    EXPLORER: "Après redémarrage de l'Explorateur",
+    SESSION: "Après reconnexion",
+    REBOOT: "Après redémarrage",
+}
 
 HKCU, HKLM = "HKEY_CURRENT_USER", "HKEY_LOCAL_MACHINE"
 CV_CU = HKCU + r"\Software\Microsoft\Windows\CurrentVersion"
@@ -45,6 +69,11 @@ NET_CLASS_KEY = HKLM + r"\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-
 WINDOWS_AI = POL_LM + r"\Windows\WindowsAI"
 PAINT_POLICY = HKLM + r"\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint"
 NOTEPAD_POLICY = HKLM + r"\SOFTWARE\Policies\WindowsNotepad"
+EDGE = POL_LM + r"\Edge"
+GPU_PREFERENCES = HKCU + r"\Software\Microsoft\DirectX\UserGpuPreferences"
+ACTIVE_HOURS = (8, 2)  # de 8 h à 2 h : 18 heures, le plus que Windows accepte
+# Économies d'énergie des cartes Ethernet : mots-clés de Microsoft (*EEE) et des pilotes Realtek et Intel
+NIC_SAVING = ("*EEE", "EEE", "AdvancedEEE", "EnableGreenEthernet", "GigaLite", "PowerSavingMode")
 
 CATEGORIES = [
     {
@@ -82,14 +111,23 @@ class Change:
     type: str
     value: object
     default: object = DELETE
+    accept: tuple = ()  # autres valeurs qui vont aussi loin que le réglage : elles comptent comme « en marche »
+    token: str = ""  # une seule option dans une valeur texte « A=1;B=0; » partagée avec d'autres réglages
 
     @property
     def ident(self):
         return (normalize_key(self.key).lower(), self.name.lower())
 
+    def matches(self, data) -> bool:
+        if self.token:
+            return tokens(data).get(self.token) == str(self.value)
+        return any(values_equal(self.type, data, v) for v in (self.value, *self.accept))
+
     def display_value(self) -> str:
+        if self.token:
+            return f"{self.token}={self.value}"
         if self.type in ("REG_DWORD", "REG_QWORD"):
-            return f"{self.value} (0x{int(self.value):X})"
+            return f"{self.value} (0x{int(self.value):X})" if int(self.value) > 9 else str(self.value)
         if self.name == "":
             return "(vide)"
         return str(self.value)
@@ -110,10 +148,15 @@ class Tweak:
     off_delete_tree: str | None = None
     available: bool = True
     when: str | None = None  # libellé de prise d'effet personnalisé
+    extern: tuple = ()  # (identifiant, valeur en marche, valeur à l'arrêt) : réglage fait par une commande de Windows
+    guide: str | None = None  # guide du site qui explique ce réglage
+    new: bool = False  # arrivé avec cette version de RegTweaker
+    settings: tuple = ()  # (adresse ms-settings, chemin) : où le faire soi-même quand Windows refuse l'écriture
 
     @property
     def hklm(self) -> bool:
-        return any(normalize_key(c.key).startswith(HKLM) for c in self.changes)
+        """Demande les droits administrateur : valeur commune au PC, ou commande de Windows."""
+        return bool(self.extern) or any(normalize_key(c.key).startswith((HKLM, "HKEY_USERS")) for c in self.changes)
 
 
 def dword(key, name, value, default=DELETE):
@@ -122,6 +165,22 @@ def dword(key, name, value, default=DELETE):
 
 def text(key, name, value, default=DELETE):
     return Change(key, name, "REG_SZ", str(value), default)
+
+
+# ---------------------------------------------------------------- options dans une valeur texte
+def tokens(data) -> dict:
+    """{« SwapEffectUpgradeEnable » : « 1 »} d'une valeur « SwapEffectUpgradeEnable=1;VRROptimizeEnable=0; »."""
+    return dict(part.split("=", 1) for part in str(data or "").split(";") if "=" in part)
+
+
+def with_token(data, name: str, value) -> str:
+    """La même valeur avec une option changée (None : retirée), les autres intactes et dans leur ordre."""
+    options = tokens(data)
+    if value is None:
+        options.pop(name, None)
+    else:
+        options[name] = str(value)
+    return "".join(f"{k}={v};" for k, v in options.items())
 
 
 # ---------------------------------------------------------------- éléments dynamiques
@@ -153,6 +212,24 @@ def detect_physical_adapters():
     return adapters
 
 
+def ethernet_saving(adapters) -> list:
+    """Valeurs d'économie d'énergie présentes sur les cartes Ethernet : [(sous-clé, nom, type)]. Le Wi-Fi et le
+    Bluetooth sont écartés : ces valeurs y ont un autre sens."""
+    found = []
+    for sub, _ in adapters:
+        key = NET_CLASS_KEY + "\\" + sub
+        if str(read_data(key, "*PhysicalMediaType", "")) in ("9", "10"):
+            continue
+        for name in NIC_SAVING:
+            try:
+                value = read_value(key, name)
+            except OSError:
+                continue
+            if value["exists"]:
+                found.append((sub, name, value["type"]))
+    return found
+
+
 def _hotkey_off(key, name, fallback: int):
     """Drapeaux d'accessibilité actuels sans le raccourci clavier (bit 0x4) : n'éteint jamais la fonction elle-même."""
     current = read_data(key, name, str(fallback))
@@ -173,14 +250,6 @@ def _edition() -> str:
         return ""
 
 
-def _hiberfil_size():
-    path = os.path.join((os.environ.get("SystemDrive") or "C:") + "\\", "hiberfil.sys")
-    try:
-        return os.path.getsize(path)
-    except OSError:
-        return None
-
-
 # ---------------------------------------------------------------- catalogue
 def build_catalog(build: int) -> list:
     win11 = build >= 22000
@@ -189,12 +258,13 @@ def build_catalog(build: int) -> list:
     hors_famille = (" Microsoft documente ce réglage pour les éditions Professionnel, Entreprise et Éducation, "
                     "pas pour Famille.") if famille else ""
     adapters = detect_physical_adapters()
-    hiber = _hiberfil_size()
+    hiber = externe.hiberfil_size()
     hiber_text = (
         f"Libère {format_size(hiber)} sur le disque système (fichier hiberfil.sys)."
         if hiber
-        else "Libère l'espace du fichier hiberfil.sys (environ la taille de la mémoire vive)."
+        else "Windows n'écrit plus la mémoire du PC dans le fichier hiberfil.sys, souvent lourd de plusieurs Go."
     )
+    saving = ethernet_saving(adapters)
 
     tweaks = [
         # ============================================================ Publicités & confidentialité
@@ -209,7 +279,7 @@ def build_catalog(build: int) -> list:
                 dword(CDM, "SubscribedContent-338388Enabled", 0),
                 dword(CDM, "SystemPaneSuggestionsEnabled", 0),
             ],
-            restart=SESSION,
+            restart=EXPLORER,
             recommended=True,
         ),
         Tweak(
@@ -260,7 +330,7 @@ def build_catalog(build: int) -> list:
                 dword(POL_CU + r"\Explorer", "DisableSearchBoxSuggestions", 1),
                 dword(CV_CU + r"\Search", "BingSearchEnabled", 0),
             ],
-            restart=SESSION,
+            restart=EXPLORER,
             recommended=True,
         ),
         Tweak(
@@ -283,7 +353,7 @@ def build_catalog(build: int) -> list:
                 dword(POL_LM + r"\Windows\Windows Search", "EnableDynamicContentInWSB", 0),
                 dword(CV_CU + r"\SearchSettings", "IsDynamicSearchBoxEnabled", 0),
             ],
-            restart=SESSION,
+            restart=EXPLORER,
             recommended=True,
             available=build >= 19044,
         ),
@@ -297,7 +367,7 @@ def build_catalog(build: int) -> list:
                 dword(CV_CU + r"\SearchSettings", "IsMSACloudSearchEnabled", 0),
                 dword(CV_CU + r"\SearchSettings", "IsAADCloudSearchEnabled", 0),
             ],
-            restart=SESSION,
+            restart=EXPLORER,
         ),
         Tweak(
             "feedback",
@@ -344,6 +414,76 @@ def build_catalog(build: int) -> list:
                 dword(POL_LM + r"\Windows\System", "EnableActivityFeed", 0),
             ],
             restart=SESSION,
+        ),
+        Tweak(
+            "typing_data",
+            "privacy",
+            "Saisie et écriture non analysées",
+            "Windows ne se construit plus de dictionnaire à partir de ce que vous tapez ou écrivez au stylet, et n'envoie "
+            "plus d'extraits de saisie à Microsoft.",
+            [
+                dword(HKCU + r"\Software\Microsoft\InputPersonalization", "RestrictImplicitTextCollection", 1),
+                dword(HKCU + r"\Software\Microsoft\InputPersonalization", "RestrictImplicitInkCollection", 1),
+                dword(HKCU + r"\Software\Microsoft\Input\TIPC", "Enabled", 0),
+            ],
+            note="Les suggestions du clavier tactile et la reconnaissance de votre écriture deviennent moins précises.",
+            new=True,
+        ),
+        Tweak(
+            "online_speech",
+            "privacy",
+            "Voix non envoyée à Microsoft",
+            "Coupe la reconnaissance vocale en ligne : ce que vous dictez n'est plus traité sur les serveurs de Microsoft.",
+            [dword(HKCU + r"\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy", "HasAccepted", 0)],
+            note="La dictée (Windows + H) demande cette option : elle vous proposera de la réactiver.",
+            new=True,
+        ),
+        Tweak(
+            "language_list",
+            "privacy",
+            "Liste de langues cachée aux sites",
+            "Les sites web ne lisent plus la liste des langues installées dans Windows, un des détails qui servent à "
+            "reconnaître un visiteur.",
+            [dword(HKCU + r"\Control Panel\International\User Profile", "HttpAcceptLanguageOptOut", 1)],
+            when="Au prochain lancement du navigateur",
+            note="Concerne les navigateurs qui suivent ce réglage de Windows.",
+            new=True,
+        ),
+        Tweak(
+            "recent_files",
+            "privacy",
+            "Pas de fichiers récents affichés",
+            "L'Explorateur et le menu Démarrer ne montrent plus les derniers fichiers et dossiers ouverts. Utile sur un PC "
+            "partagé ou quand vous montrez votre écran.",
+            [
+                dword(CV_CU + r"\Explorer", "ShowRecent", 0),
+                dword(CV_CU + r"\Explorer", "ShowFrequent", 0),
+                # Depuis la version 26H2, le menu Démarrer a son propre réglage ; avant, il suit celui de tout Windows
+                dword(CV_CU + r"\Start", "ShowSuggestedFiles", 0) if build >= 26300 else dword(ADV, "Start_TrackDocs", 0),
+            ],
+            restart=EXPLORER,
+            note="" if build >= 26300 else "Les listes de fichiers récents des applications de la barre des tâches se vident aussi.",
+            new=True,
+        ),
+        Tweak(
+            "edge_ads",
+            "privacy",
+            "Edge sans publicités ni sollicitations",
+            "Plus d'actualités sur la page d'accueil, de coupons et de comparateur de prix, de conseils, ni de demande "
+            "de faire d'Edge et de Bing vos choix par défaut. Votre navigation ne sert plus à personnaliser les publicités.",
+            [
+                dword(EDGE, "NewTabPageContentEnabled", 0),
+                dword(EDGE, "EdgeShoppingAssistantEnabled", 0),
+                dword(EDGE, "ShowRecommendationsEnabled", 0),
+                dword(EDGE, "SpotlightExperiencesAndRecommendationsEnabled", 0),
+                dword(EDGE, "DefaultBrowserSettingsCampaignEnabled", 0),
+                dword(EDGE, "PersonalizationReportingEnabled", 0),
+            ],
+            when="Au prochain lancement d'Edge",
+            note="Edge affichera « Géré par votre organisation » : c'est normal. Microsoft précise que les actualités, les "
+            "achats et les conseils ne suivent pas ces stratégies dans un profil Edge connecté à un compte Microsoft.",
+            guide="desinstaller-edge",
+            new=True,
         ),
         # ============================================================ IA de Windows
         Tweak(
@@ -413,7 +553,7 @@ def build_catalog(build: int) -> list:
             "« Fin de tâche » dans la barre des tâches",
             "Un clic droit sur une application de la barre des tâches permet de la fermer quand elle ne répond plus.",
             [dword(ADV + r"\TaskbarDeveloperSettings", "TaskbarEndTask", 1)],
-            restart=SESSION,
+            restart=EXPLORER,
             recommended=True,
             available=build >= 22631,
         ),
@@ -448,7 +588,7 @@ def build_catalog(build: int) -> list:
             "Menu du clic droit complet",
             "Le clic droit affiche directement toutes les options, sans passer par « Afficher plus d'options ».",
             [text(CLASSIC_MENU + r"\InprocServer32", "", "")],
-            restart=SESSION,
+            restart=EXPLORER,
             off_delete_tree=CLASSIC_MENU,
             available=win11,
         ),
@@ -457,11 +597,9 @@ def build_catalog(build: int) -> list:
             "desktop",
             "Retirer les Widgets",
             "Supprime le bouton Widgets (météo, actualités) de la barre des tâches.",
-            [
-                dword(POL_LM + r"\Dsh", "AllowNewsAndInterests", 0),
-                dword(POL_LM + r"\Windows\Windows Feeds", "EnableFeeds", 0),
-            ],
-            restart=SESSION,
+            [dword(POL_LM + r"\Dsh", "AllowNewsAndInterests", 0) if win11 else dword(POL_LM + r"\Windows\Windows Feeds", "EnableFeeds", 0)],
+            restart=EXPLORER,
+            settings=("ms-settings:taskbar", "Paramètres, Personnalisation, Barre des tâches, interrupteur Widgets"),
         ),
         Tweak(
             "hidden_files",
@@ -470,6 +608,82 @@ def build_catalog(build: int) -> list:
             "Affiche les fichiers et dossiers masqués dans l'Explorateur.",
             [dword(ADV, "Hidden", 1, default=2)],
             live="explorer",
+        ),
+        Tweak(
+            "dark_mode",
+            "desktop",
+            "Mode sombre",
+            "Les applications, le menu Démarrer et la barre des tâches passent en sombre.",
+            [
+                dword(CV_CU + r"\Themes\Personalize", "AppsUseLightTheme", 0, default=1),
+                dword(CV_CU + r"\Themes\Personalize", "SystemUsesLightTheme", 0, default=1),
+            ],
+            live="theme",
+            new=True,
+        ),
+        Tweak(
+            "taskbar_left",
+            "desktop",
+            "Barre des tâches à gauche",
+            "Le bouton Démarrer et les icônes reviennent à gauche, comme dans Windows 10.",
+            [dword(ADV, "TaskbarAl", 0, default=1)],
+            restart=EXPLORER,
+            available=win11,
+            new=True,
+        ),
+        Tweak(
+            "search_icon",
+            "desktop",
+            "Recherche réduite à une icône",
+            "La zone de recherche de la barre des tâches devient une simple icône : plus de place pour vos applications.",
+            [Change(CV_CU + r"\Search", "SearchboxTaskbarMode", "REG_DWORD", 1, accept=(0,))],  # 0 : déjà masquée en entier
+            restart=EXPLORER,
+            available=win11,
+            new=True,
+        ),
+        Tweak(
+            "task_view",
+            "desktop",
+            "Retirer le bouton Vue des tâches",
+            "Enlève ce bouton de la barre des tâches. Windows + Tab l'ouvre toujours.",
+            [dword(ADV, "ShowTaskViewButton", 0)],
+            restart=EXPLORER,
+            new=True,
+        ),
+        Tweak(
+            "clock_seconds",
+            "desktop",
+            "Secondes dans l'horloge",
+            "L'heure de la barre des tâches affiche aussi les secondes.",
+            [dword(ADV, "ShowSecondsInSystemClock", 1)],
+            restart=EXPLORER,
+            note="Microsoft indique que cet affichage consomme un peu plus d'énergie.",
+            available=build >= 22621 or not win11,
+            new=True,
+        ),
+        Tweak(
+            "compact_explorer",
+            "desktop",
+            "Explorateur plus dense",
+            "Réduit l'espace entre les fichiers : davantage d'éléments à l'écran, comme avant Windows 11.",
+            [dword(ADV, "UseCompactMode", 1)],
+            restart=EXPLORER,
+            available=win11,
+            new=True,
+        ),
+        Tweak(
+            "numlock",
+            "desktop",
+            "Verr Num actif au démarrage",
+            "Le pavé numérique écrit des chiffres dès l'écran de connexion, pour taper votre code PIN sans y penser.",
+            [
+                text(HKCU + r"\Control Panel\Keyboard", "InitialKeyboardIndicators", "2", "0"),
+                Change(r"HKEY_USERS\.DEFAULT\Control Panel\Keyboard", "InitialKeyboardIndicators", "REG_SZ", "2147483650",
+                       "2147483648", accept=("2",)),
+            ],
+            restart=REBOOT,
+            note="Si rien ne change, cherchez « NumLock » dans le BIOS : il peut imposer son propre choix.",
+            new=True,
         ),
         # ============================================================ Performances
         Tweak(
@@ -481,6 +695,7 @@ def build_catalog(build: int) -> list:
             [dword(CV_CU + r"\Explorer\Serialize", "StartupDelayInMSec", 0)],
             restart=SESSION,
             recommended=True,
+            guide="demarrage-lent-windows-11",
         ),
         Tweak(
             "menus",
@@ -512,6 +727,7 @@ def build_catalog(build: int) -> list:
             [dword(POL_LM + r"\Edge", "StartupBoostEnabled", 0), dword(POL_LM + r"\Edge", "BackgroundModeEnabled", 0)],
             when="Au prochain lancement d'Edge",
             note="Edge affichera « Géré par votre organisation » : c'est normal.",
+            guide="desinstaller-edge",
         ),
         Tweak(
             "background_apps",
@@ -522,6 +738,7 @@ def build_catalog(build: int) -> list:
             [dword(POL_LM + r"\Windows\AppPrivacy", "LetAppsRunInBackground", 2)],
             restart=REBOOT,
             note="Les notifications de ces applications n'arrivent plus quand elles sont fermées.",
+            guide="windows-11-ram-elevee-au-repos",
         ),
         Tweak(
             "maps_updates",
@@ -552,6 +769,7 @@ def build_catalog(build: int) -> list:
             "interface audio se déconnecte.",
             [dword(HKLM + r"\SYSTEM\CurrentControlSet\Services\USB", "DisableSelectiveSuspend", 1)],
             restart=REBOOT,
+            guide="windows-11-resoudre-les-problemes-usb-et-deconnexions",
         ),
         Tweak(
             "nic_power",
@@ -562,6 +780,7 @@ def build_catalog(build: int) -> list:
             [dword(NET_CLASS_KEY + "\\" + sub, "PnPCapabilities", 24) for sub, _ in adapters],
             restart=REBOOT,
             available=bool(adapters),
+            guide="optimisation_latence_reseau",
         ),
         Tweak(
             "hibernate",
@@ -569,9 +788,53 @@ def build_catalog(build: int) -> list:
             "Supprimer la mise en veille prolongée",
             hiber_text + " Le démarrage rapide de Windows est aussi désactivé.",
             [dword(POWER, "HibernateEnabled", 0, default=1)],
-            restart=REBOOT,
+            extern=(("hibernate", "off", "on"),),
             advanced=True,
-            note="Déconseillé sur un portable si vous utilisez la veille prolongée.",
+            note="Déconseillé sur un portable si vous utilisez la veille prolongée. RegTweaker passe par la commande de Windows "
+            "(powercfg /hibernate off), la seule qui supprime le fichier : jusqu'à la version 4, il restait sur le disque.",
+            guide="liberer-espace-disque-windows-11",
+        ),
+        Tweak(
+            "fast_startup",
+            "performance",
+            "Éteindre vraiment le PC",
+            "Coupe le démarrage rapide : « Arrêter » ferme Windows en entier au lieu d'en garder une partie pour la fois "
+            "suivante. Utile quand un périphérique, un pilote ou un double démarrage pose problème.",
+            [dword(HKLM + r"\SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled", 0, default=1)],
+            when="Au prochain arrêt du PC",
+            note="Le démarrage suivant peut être un peu plus long, surtout sur un disque dur.",
+            guide="demarrage-lent-windows-11",
+            new=True,
+        ),
+        Tweak(
+            "active_hours",
+            "performance",
+            "Pas de redémarrage entre 8 h et 2 h",
+            "Windows Update ne redémarre plus le PC de lui-même pendant ces 18 heures, le plus que Windows accepte.",
+            [
+                dword(POL_LM + r"\Windows\WindowsUpdate", "SetActiveHours", 1),
+                dword(POL_LM + r"\Windows\WindowsUpdate", "ActiveHoursStart", ACTIVE_HOURS[0]),
+                dword(POL_LM + r"\Windows\WindowsUpdate", "ActiveHoursEnd", ACTIVE_HOURS[1]),
+            ],
+            when="À la prochaine mise à jour",
+            note="Windows Update affichera « Certains paramètres sont gérés par votre organisation ». Les mises à jour "
+            "s'installent toujours : redémarrez quand vous le choisissez.",
+            new=True,
+        ),
+        Tweak(
+            "nic_saving",
+            "performance",
+            "Carte Ethernet sans économies d'énergie",
+            "Coupe les modes d'économie de la carte (EEE, Ethernet vert…), qui la mettent en veille entre deux échanges. "
+            "Intel indique que le retour à pleine puissance peut ajouter une petite latence.",
+            [Change(NET_CLASS_KEY + "\\" + sub, name, kind, 0 if kind == "REG_DWORD" else "0", KEEP)
+             for sub, name, kind in saving],
+            restart=REBOOT,
+            available=bool(saving),
+            note="Ce sont les propriétés de l'onglet « Avancé » de la carte, dans le Gestionnaire de périphériques. Une mise à "
+            "jour du pilote peut les remettre.",
+            guide="optimisation_latence_reseau",
+            new=True,
         ),
         # ============================================================ Jeux
         Tweak(
@@ -586,6 +849,29 @@ def build_catalog(build: int) -> list:
             ],
             restart=SESSION,
             recommended=True,
+            guide="fps-instables-pc",
+        ),
+        Tweak(
+            "xbox_button",
+            "gaming",
+            "Bouton Xbox de la manette libéré",
+            "Appuyer sur le bouton Xbox n'ouvre plus la Game Bar par-dessus le jeu. Steam et les émulateurs peuvent alors "
+            "l'utiliser. Windows + G l'ouvre toujours.",
+            [dword(HKCU + r"\Software\Microsoft\GameBar", "UseNexusForGameBarEnabled", 0)],
+            new=True,
+        ),
+        Tweak(
+            "windowed_games",
+            "gaming",
+            "Optimisations des jeux fenêtrés",
+            "Les jeux DirectX 10 et 11 en fenêtre ou sans bordure passent par un affichage plus direct : Microsoft annonce "
+            "moins de latence, et c'est nécessaire à l'Auto HDR et à la fréquence variable dans ces jeux.",
+            [Change(GPU_PREFERENCES, "DirectXUserGlobalSettings", "REG_SZ", "1", token="SwapEffectUpgradeEnable")],
+            when="Au prochain lancement du jeu",
+            note="Si un jeu s'affiche mal, coupez ce réglage ou excluez ce jeu dans Paramètres, Affichage, Graphiques.",
+            guide="windows-11-jeux-fenetres",
+            available=win11,
+            new=True,
         ),
         Tweak(
             "game_priority",
@@ -624,6 +910,7 @@ def build_catalog(build: int) -> list:
                 text(MOUSE, "MouseThreshold2", "0", "10"),
             ],
             live="mouse",
+            guide="reduire-input-lag-pc",
         ),
         Tweak(
             "hags",
@@ -634,6 +921,7 @@ def build_catalog(build: int) -> list:
             [dword(HKLM + r"\SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode", 2, default=1)],
             restart=REBOOT,
             advanced=True,
+            guide="planification-gpu-acceleree-materiel",
         ),
         Tweak(
             "vbs_off",
@@ -647,6 +935,7 @@ def build_catalog(build: int) -> list:
             advanced=True,
             note="Réservé à un PC de jeu. Certains anti-triches, comme Vanguard (Valorant), peuvent l'exiger. Microsoft "
             "conseille de la laisser active ; vous pouvez la réactiver ici ou dans Sécurité Windows, Sécurité de l'appareil, Isolation du noyau.",
+            guide="integrite-memoire-vbs-jeux",
         ),
         Tweak(
             "timer_resolution",
@@ -701,6 +990,7 @@ def _sticky_keys_tweak() -> Tweak:
     )
 
 
+# ---------------------------------------------------------------- état et écritures d'un réglage
 def tweak_status(tweak: Tweak) -> str:
     """on, partial, off, ou denied (valeurs illisibles)."""
     matches = errors = 0
@@ -710,16 +1000,86 @@ def tweak_status(tweak: Tweak) -> str:
         except OSError:
             errors += 1
             continue
-        if current["exists"] and values_equal(change.type, current["data"], change.value):
+        if current["exists"] and change.matches(current["data"]):
             matches += 1
-    if tweak.changes and matches == len(tweak.changes):
+    for ident, on, _ in tweak.extern:
+        try:
+            matches += externe.read(ident) == on
+        except OSError:
+            errors += 1
+    total = len(tweak.changes) + len(tweak.extern)
+    if total and matches == total:
         return "on"
-    if matches:
+    if matches and not all(c.default is KEEP for c in tweak.changes):  # un pilote laisse souvent une de ces valeurs à zéro
         return "partial"
     return "denied" if errors else "off"
 
 
-def tweak_details(tweak: Tweak):
-    return [
-        {"key": short_key(c.key), "name": c.name or "(par défaut)", "value": c.display_value()} for c in tweak.changes
-    ]
+def apply_ops(tweak: Tweak) -> list:
+    """Les écritures qui mettent le réglage en marche."""
+    ops = []
+    for c in tweak.changes:
+        if c.accept and c.matches(read_data(c.key, c.name, None)):
+            continue  # une autre valeur qui va aussi loin : celle de l'utilisateur est gardée
+        data = with_token(read_data(c.key, c.name, ""), c.token, c.value) if c.token else c.value
+        ops.append(Op(c.key, c.name, True, c.type, data))
+    return ops
+
+
+def revert_ops(tweak: Tweak, entry_for) -> list:
+    """Les écritures qui l'arrêtent : la valeur d'origine si elle différait du réglage, sinon la valeur par défaut de
+    Windows. `entry_for` donne la valeur sauvegardée d'un changement."""
+    ops = []
+    for c in tweak.changes:
+        entry = entry_for(c) or {}
+        saved = bool(entry.get("captured"))
+        original = data_from_json(entry["type"], entry.get("data")) if saved and entry.get("exists") else None
+        if c.token:
+            before = tokens(original).get(c.token)
+            data = with_token(read_data(c.key, c.name, ""), c.token, before if before != str(c.value) else None)
+            ops.append(Op(c.key, c.name, bool(data), c.type, data, entry.get("ancestor")))
+        elif saved and not (entry.get("exists") and c.matches(original)):
+            if entry.get("exists"):
+                ops.append(Op(c.key, c.name, True, entry["type"], original))
+            else:
+                ops.append(Op(c.key, c.name, False, ancestor=entry.get("ancestor")))
+        elif c.default is KEEP:
+            continue
+        elif c.default is DELETE:
+            ops.append(Op(c.key, c.name, False, ancestor=entry.get("ancestor")))
+        else:
+            ops.append(Op(c.key, c.name, True, c.type, c.default))
+    return ops
+
+
+def _shown(exists, data) -> str:
+    if not exists:
+        return "absente"
+    if isinstance(data, (bytes, bytearray)):
+        return bytes(data).hex(" ")[:60]
+    return str(data) if str(data) else "(vide)"
+
+
+def tweak_details(tweak: Tweak, entry_for=None):
+    """Chaque valeur : ce que le réglage écrit, ce qu'elle vaut maintenant, ce qu'elle valait avant RegTweaker."""
+    rows = []
+    for c in tweak.changes:
+        row = {"key": short_key(c.key), "name": c.name or "(par défaut)", "value": c.display_value()}
+        try:
+            now = read_value(c.key, c.name)
+            row["now"] = _shown(now["exists"], now.get("data"))
+        except OSError:
+            row["now"] = "illisible"
+        entry = entry_for(c) if entry_for else None
+        row["origin"] = "inconnue" if not entry or not entry.get("captured") else _shown(entry.get("exists"), entry.get("data"))
+        rows.append(row)
+    return rows
+
+
+def tweak_names(tweak: Tweak) -> list:
+    """Noms des valeurs, pour la recherche."""
+    return [c.token or c.name for c in tweak.changes if c.token or c.name]
+
+
+def tweak_guide(tweak: Tweak):
+    return link(tweak.guide)

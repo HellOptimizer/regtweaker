@@ -51,6 +51,7 @@ class BackupStore:
         self.data = None
         self.index = {}
         self.migrated_from = None
+        self.recovered = False  # sauvegarde relue dans sa copie
 
     # ---------------------------------------------------------------- état
     @property
@@ -90,15 +91,18 @@ class BackupStore:
     # ---------------------------------------------------------------- fichier
     def load(self) -> bool:
         with self.lock:
-            if not os.path.exists(self.path):
+            if not os.path.exists(self.path) and not os.path.exists(self.copy_path):
                 return False
-            with open(self.path, "r", encoding="utf-8") as handle:
-                payload = json.load(handle)
-            if not isinstance(payload, dict) or not isinstance(payload.get("entries"), list):
-                raise ValueError("format de sauvegarde invalide")
+            try:
+                payload = self._read(self.path)
+            except (OSError, ValueError):
+                payload = self._read(self.copy_path) if os.path.exists(self.copy_path) else None
+                if payload is None:
+                    raise
+                self.recovered = True
             version = int(payload.get("version", 1))
             if version < self.VERSION:
-                shutil.copy2(self.path, self.path.replace(".json", f"_v{version}.json"))
+                shutil.copy2(self.copy_path if self.recovered else self.path, self.path.replace(".json", f"_v{version}.json"))
                 self.migrated_from = version
             if version < 2:
                 self._migrate_v1(payload)
@@ -109,6 +113,17 @@ class BackupStore:
             self.data = payload
             self._reindex()
             return True
+
+    @staticmethod
+    def _read(path):
+        with open(path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+        if not isinstance(payload, dict) or not isinstance(payload.get("entries"), list):
+            raise ValueError("format de sauvegarde invalide")
+        if not isinstance(payload.get("version", 1), int) or not all(
+                isinstance(e, dict) and isinstance(e.get("key"), str) and isinstance(e.get("value_name"), str) for e in payload["entries"]):
+            raise ValueError("contenu de sauvegarde invalide")
+        return payload
 
     @staticmethod
     def _migrate_v1(payload):
@@ -143,7 +158,17 @@ class BackupStore:
             temp = f"{self.path}.tmp"
             with open(temp, "w", encoding="utf-8") as handle:
                 json.dump(self.data, handle, ensure_ascii=False, indent=2)
+                handle.flush()
+                os.fsync(handle.fileno())  # écrite sur le disque avant toute modification de Windows
+            if os.path.exists(self.path) and not self.recovered:  # jamais une copie du fichier abîmé
+                shutil.copy2(self.path, self.copy_path)
+            self.recovered = False
             os.replace(temp, self.path)
+
+    @property
+    def copy_path(self):
+        """Copie de la sauvegarde précédente, reprise si le fichier principal est abîmé (coupure de courant)."""
+        return self.path + ".copie"
 
     def archive(self):
         if not os.path.exists(self.path):

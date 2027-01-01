@@ -35,6 +35,30 @@ SHORT_HIVES = {
 WOW64 = winreg.KEY_WOW64_64KEY
 SEP = "\\"
 
+# Quand RegTweaker est élevé avec un autre compte que celui de la session (compte standard, mot de passe d'un
+# administrateur), HKEY_CURRENT_USER désigne la ruche de l'administrateur. Les réglages de l'utilisateur sont alors lus
+# et écrits dans HKEY_USERS\\<son identifiant de sécurité>.
+_user_sid = None
+
+
+# Essais : toutes les clés, quelle que soit la ruche, sont lues et écrites sous une clé de test de l'utilisateur.
+_sandbox = None
+
+
+def use_sandbox(key: str | None) -> None:
+    global _sandbox
+    _sandbox = key
+
+
+def use_user(sid: str | None) -> None:
+    """Dirige HKEY_CURRENT_USER vers la ruche de ce compte (None : comportement normal)."""
+    global _user_sid
+    _user_sid = sid or None
+
+
+def redirected_user() -> str | None:
+    return _user_sid
+
 
 # ---------------------------------------------------------------- chemins
 def normalize_key(path: str) -> str:
@@ -59,6 +83,10 @@ def split_key(path: str):
     hive_name, _, sub = normalize_key(path).partition(SEP)
     if hive_name not in HIVES:
         raise ValueError(f"Ruche inconnue : {hive_name}")
+    if _sandbox:
+        return winreg.HKEY_CURRENT_USER, SEP.join(x for x in (_sandbox, hive_name, sub) if x)
+    if _user_sid and hive_name == "HKEY_CURRENT_USER":
+        return winreg.HKEY_USERS, _user_sid + SEP + sub if sub else _user_sid
     return HIVES[hive_name], sub
 
 
@@ -117,7 +145,7 @@ def values_equal(type_name, current, target) -> bool:
 
 def describe_os_error(error: Exception) -> str:
     if isinstance(error, PermissionError) or getattr(error, "winerror", None) == 5:
-        return "accès refusé (droits administrateur requis)"
+        return "accès refusé par Windows (droits administrateur ou protection du système)"
     return str(error)
 
 

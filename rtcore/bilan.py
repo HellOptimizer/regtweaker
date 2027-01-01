@@ -22,12 +22,12 @@ from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
 from datetime import datetime
 
-from . import overlays
+from . import externe, overlays
+from .guides import GUIDE, GUIDES
 from .registry import read_value
 from .system import format_size
 
 NO_WINDOW = 0x08000000
-GUIDE = "https://helloptimizer.fr/articles-list/"
 GAMEBAR = r"HKEY_CURRENT_USER\Software\Microsoft\GameBar"
 GAME_MODE_VALUES = ("AutoGameModeEnabled", "AllowAutoGameMode")  # absentes = Mode Jeu actif (réglage par défaut)
 
@@ -53,7 +53,7 @@ BEST_PERFORMANCE = "ded574b5-45a0-4f42-8737-46345c09c238"  # « Meilleures perfo
 
 # ---------------------------------------------------------------------------- mode d'alimentation
 def _powercfg(*args) -> str:
-    out = subprocess.run(["powercfg", *args], capture_output=True, text=True, creationflags=NO_WINDOW,
+    out = subprocess.run([externe.tool("powercfg"), *args], capture_output=True, text=True, creationflags=NO_WINDOW,
                          encoding="oem", errors="replace", timeout=20)
     if out.returncode != 0:
         raise OSError((out.stderr or out.stdout).strip() or f"powercfg {' '.join(args)} a échoué")
@@ -132,20 +132,20 @@ class DEVMODE(ctypes.Structure):
                 ("dmReserved2", wintypes.DWORD), ("dmPanningWidth", wintypes.DWORD), ("dmPanningHeight", wintypes.DWORD)]
 
 
-def refresh_rates() -> tuple[int, int]:
-    """(fréquence actuelle, fréquence la plus haute proposée à la même résolution) de l'écran principal."""
+def refresh_rates(device=None) -> tuple[int, int, str]:
+    """(fréquence actuelle, fréquence la plus haute proposée à la même résolution, « 2560 × 1440 ») d'un écran."""
     user32 = ctypes.windll.user32
     cur = DEVMODE()
     cur.dmSize = ctypes.sizeof(DEVMODE)
-    if not user32.EnumDisplaySettingsW(None, -1, ctypes.byref(cur)):  # ENUM_CURRENT_SETTINGS
-        return 0, 0
+    if not user32.EnumDisplaySettingsW(device, -1, ctypes.byref(cur)):  # ENUM_CURRENT_SETTINGS
+        return 0, 0, ""
     best, i, mode = cur.dmDisplayFrequency, 0, DEVMODE()
     mode.dmSize = ctypes.sizeof(DEVMODE)
-    while user32.EnumDisplaySettingsW(None, i, ctypes.byref(mode)):
+    while user32.EnumDisplaySettingsW(device, i, ctypes.byref(mode)):
         if (mode.dmPelsWidth, mode.dmPelsHeight) == (cur.dmPelsWidth, cur.dmPelsHeight):
             best = max(best, mode.dmDisplayFrequency)
         i += 1
-    return int(cur.dmDisplayFrequency), int(best)
+    return int(cur.dmDisplayFrequency), int(best), f"{cur.dmPelsWidth}\u00a0×\u00a0{cur.dmPelsHeight}"
 
 
 # ---------------------------------------------------------------------------- WMI (un seul appel)
@@ -157,7 +157,10 @@ $ErrorActionPreference = 'SilentlyContinue'
 $before = @{}
 Get-Process | ForEach-Object { $before[$_.Id] = $_.TotalProcessorTime.TotalMilliseconds }
 $t0 = Get-Date
-$m = Get-CimInstance Win32_PhysicalMemory | Select-Object Speed, ConfiguredClockSpeed, SMBIOSMemoryType, Capacity
+$m = Get-CimInstance Win32_PhysicalMemory | Select-Object Speed, ConfiguredClockSpeed, SMBIOSMemoryType, Capacity, DeviceLocator, BankLabel
+$boot = Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Diagnostics-Performance/Operational'; Id=100} -MaxEvents 5 |
+        ForEach-Object { $x = [xml]$_.ToXml(); [pscustomobject]@{ Date = $_.TimeCreated.ToString('yyyy-MM-dd')
+          Ms = [int64](($x.Event.EventData.Data | Where-Object { $_.Name -eq 'BootTime' }).'#text') } }
 $g = Get-CimInstance Win32_VideoController | Where-Object { $_.AdapterCompatibility -notmatch 'Microsoft' } |
      Select-Object Name, DriverVersion, @{n='DriverDate';e={ if ($_.DriverDate) { $_.DriverDate.ToString('yyyy-MM-dd') } }}
 $d = Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard |
@@ -191,13 +194,13 @@ $top = $use.GetEnumerator() | Sort-Object Value -Descending | Select-Object -Fir
 $cpu = [pscustomobject]@{ total = [math]::Round((($use.Values | Measure-Object -Sum).Sum) / $scale, 1)
                           top = $top.Key; topPct = [math]::Round($top.Value / $scale, 1) }
 [pscustomobject]@{ memory = @($m); gpu = @($g); guard = $d; cs = $cs; pf = @($pf); os = $os; disk = $disk;
-                   net = $net; adv = @($adv); cpu = $cpu } | ConvertTo-Json -Depth 4 -Compress
+                   net = $net; adv = @($adv); cpu = $cpu; boot = @($boot) } | ConvertTo-Json -Depth 4 -Compress
 """
 
 
 def wmi() -> dict:
     try:
-        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _PS], capture_output=True,
+        out = subprocess.run([externe.tool("powershell"), "-NoProfile", "-NonInteractive", "-Command", _PS], capture_output=True,
                              text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW, timeout=60)
         return json.loads(out.stdout or "{}")
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -220,14 +223,16 @@ def _run(args: list, timeout=15) -> str:
 # ---------------------------------------------------------------------------- carte graphique NVIDIA
 def nvidia() -> dict:
     """Température, ralentissement thermique et Resizable BAR (BAR1 aussi grande que la mémoire vidéo = actif)."""
-    exe = shutil.which("nvidia-smi") or os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe")
+    exe = externe.tool("nvidia-smi")  # installé là par les pilotes NVIDIA depuis 2018
     if not os.path.exists(exe):
         return {}
     try:
         line = _run([exe, "--query-gpu=name,temperature.gpu,memory.total,clocks_throttle_reasons.hw_thermal_slowdown,"
-                     "clocks_throttle_reasons.sw_thermal_slowdown", "--format=csv,noheader,nounits"]).splitlines()
-        name, temp, vram, hw, sw = [x.strip() for x in line[0].split(",")][:5]
-        info = {"name": name, "temp": float(temp), "vram": int(float(vram)), "throttle": "Active" in (hw, sw)}
+                     "clocks_throttle_reasons.sw_thermal_slowdown,pcie.link.width.current,pcie.link.width.max",
+                     "--format=csv,noheader,nounits"]).splitlines()
+        name, temp, vram, hw, sw, width, width_max = [x.strip() for x in line[0].split(",")][:7]
+        info = {"name": name, "temp": float(temp), "vram": int(float(vram)), "throttle": "Active" in (hw, sw),
+                "lanes": int(width) if width.isdigit() else 0, "lanes_max": int(width_max) if width_max.isdigit() else 0}
         mem = _run([exe, "-q", "-d", "MEMORY"])
         m = re.search(r"BAR1 Memory Usage\s+Total\s*:\s*(\d+)\s*MiB", mem)
         info["bar1"] = int(m.group(1)) if m else None
@@ -243,6 +248,17 @@ class DISPLAY_DEVICE(ctypes.Structure):
 
 
 DISCRETE = re.compile(r"NVIDIA|Radeon\s*(\(TM\)\s*)?(RX|Pro|VII)|Arc\s*(\(TM\)\s*)?[AB]\d", re.I)
+
+
+def screens() -> list:
+    """Écrans allumés, le principal d'abord : [(fréquence actuelle, la plus haute, taille)]."""
+    dev, i, found = DISPLAY_DEVICE(), 0, []
+    dev.cb = ctypes.sizeof(DISPLAY_DEVICE)
+    while ctypes.windll.user32.EnumDisplayDevicesW(None, i, ctypes.byref(dev), 0):
+        if dev.StateFlags & 0x1:  # DISPLAY_DEVICE_ATTACHED_TO_DESKTOP
+            found.append((not dev.StateFlags & 0x4, refresh_rates(dev.DeviceName)))
+        i += 1
+    return [rate for _, rate in sorted(found, key=lambda x: x[0]) if rate[0]]
 
 
 def primary_adapter() -> str:
@@ -273,7 +289,7 @@ def gateway() -> str | None:
     """Adresse de la box (passerelle de la route vers Internet), lue dans la table de routage : aucun paquet envoyé."""
     row = _ROUTE()
     dest = int.from_bytes(socket.inet_aton("1.1.1.1"), "little")
-    if ctypes.windll.iphlpapi.GetBestRoute(wintypes.DWORD(dest), wintypes.DWORD(0), ctypes.byref(row)) != 0:
+    if externe.dll("iphlpapi").GetBestRoute(wintypes.DWORD(dest), wintypes.DWORD(0), ctypes.byref(row)) != 0:
         return None
     hop = socket.inet_ntoa(row.next_hop.to_bytes(4, "little"))
     return None if hop == "0.0.0.0" else hop
@@ -281,7 +297,7 @@ def gateway() -> str | None:
 
 def ping(address: str, count=20) -> list:
     """Temps de réponse en ms (None = perdu) de `count` échos ICMP vers `address`, un toutes les 50 ms."""
-    icmp = ctypes.windll.iphlpapi
+    icmp = externe.dll("iphlpapi")
     icmp.IcmpCreateFile.restype = wintypes.HANDLE
     icmp.IcmpSendEcho.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.WORD, ctypes.c_void_p,
                                   ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD]
@@ -304,6 +320,41 @@ def ping(address: str, count=20) -> list:
     return out
 
 
+# ---------------------------------------------------------------------------- mémoire : combien de canaux
+def memory_channels(sticks: list) -> tuple[int, int] | None:
+    """(barrettes, canaux occupés) d'un PC à barrettes DDR4 ou DDR5 ; None pour une mémoire soudée ou illisible. Les
+    cartes mères nomment leurs emplacements « DIMM_A2 », « ChannelB-DIMM1 », « P0 CHANNEL A »… La lettre est le canal."""
+    kinds = {int(m.get("SMBIOSMemoryType") or 0) for m in sticks}
+    if not sticks or not kinds <= {26, 34}:  # DDR4, DDR5
+        return None
+    letters = set()
+    for m in sticks:
+        text = f"{m.get('BankLabel') or ''} {m.get('DeviceLocator') or ''}".upper()
+        found = re.search(r"(?:CHANNEL|CHAN|CH)[\s_-]*([A-H])(?![A-Z])", text) or re.search(r"DIMM[\s_-]*([A-H])[\s_-]*\d?(?![A-Z])", text)
+        if not found:
+            return len(sticks), 0  # nombre de canaux inconnu
+        letters.add(found.group(1))
+    return len(sticks), len(letters)
+
+
+# ---------------------------------------------------------------------------- version de Windows
+# Fin des mises à jour pour les éditions Famille et Professionnel (page « Windows 11 Home and Pro » de Microsoft)
+WINDOWS_ENDS = {"21H2": "2023-10-10", "22H2": "2024-10-08", "23H2": "2025-11-11", "24H2": "2026-10-13",
+                "25H2": "2027-10-12", "26H1": "2028-03-14", "26H2": "2028-10-10"}
+
+
+def windows_support(today=None) -> tuple[str, str, int] | None:
+    """(version, fin des mises à jour, jours restants) de ce Windows 11 ; None si Microsoft suit un autre calendrier."""
+    key = r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+    version, edition = str(_reg(key, "DisplayVersion") or ""), str(_reg(key, "EditionID") or "").lower()
+    build = str(_reg(key, "CurrentBuild") or "0")
+    end = WINDOWS_ENDS.get(version)
+    if not end or not build.isdigit() or int(build) < 22000 or not edition.startswith(("core", "professional")):
+        return None
+    last = datetime.fromisoformat(end)
+    return version, f"{last:%d/%m/%Y}", (last - (today or datetime.now())).days
+
+
 # ---------------------------------------------------------------------------- petites lectures du registre et du disque
 def _reg(key: str, name: str):
     try:
@@ -323,6 +374,22 @@ def _key_exists(path: str) -> bool:
         return False
 
 
+def other_drives(system: str) -> list:
+    """Disques fixes autres que celui de Windows : [(lettre, octets libres, octets au total)]."""
+    mask, found = ctypes.windll.kernel32.GetLogicalDrives(), []
+    for i in range(26):
+        root = f"{chr(65 + i)}:\\"
+        if not mask & (1 << i) or root.upper() == system.upper() or ctypes.windll.kernel32.GetDriveTypeW(root) != 3:  # fixe
+            continue
+        try:
+            usage = shutil.disk_usage(root)
+        except OSError:
+            continue
+        if usage.total > 20 * 1024 ** 3:  # les petites partitions de récupération n'apprennent rien
+            found.append((root[:2], usage.free, usage.total))
+    return found
+
+
 def reboot_pending() -> bool:
     """Une mise à jour attend un redémarrage pour se terminer."""
     return (_key_exists(r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired")
@@ -340,13 +407,6 @@ def recent_crashes(days=30) -> tuple[int, datetime | None] | None:
         return None
     recent = [d for d in dates if (datetime.now() - d).days < days]
     return len(recent), max(dates) if dates else None
-
-
-def windowed_optimizations() -> str | None:
-    """« 1 », « 0 » ou None (jamais réglé : choix par défaut de Windows) pour les optimisations des jeux fenêtrés."""
-    data = _reg(r"HKEY_CURRENT_USER\Software\Microsoft\DirectX\UserGpuPreferences", "DirectXUserGlobalSettings") or ""
-    m = re.search(r"SwapEffectUpgradeEnable=(\d)", str(data))
-    return m.group(1) if m else None
 
 
 def tpm_state() -> str | None:
@@ -373,35 +433,6 @@ def power_overlay() -> str | None:
 OVERLAYS = "Overlays en jeu"
 GROUPS = ["Processeur et mémoire", "Carte graphique et écran", "Windows et jeux", OVERLAYS, "Stockage et stabilité",
           "Réseau"]
-GUIDES = {
-    "mode-alimentation-performances-windows-11": "Mode d'alimentation pour jouer",
-    "cpu-100-pourcent-windows": "CPU à 100 % sous Windows",
-    "activer-xmp-expo-ram": "Activer XMP ou EXPO",
-    "windows-11-ram-elevee-au-repos": "RAM élevée au repos",
-    "memoire-virtuelle-windows-11": "Mémoire virtuelle : quelle taille ?",
-    "integrite-memoire-vbs-jeux": "Intégrité de la mémoire et jeux",
-    "ecran-144hz-bloque-60hz": "Écran bloqué à 60 Hz",
-    "gpu-sous-utilise": "GPU sous-utilisé en jeu",
-    "temperature-cpu-gpu-normale": "Températures normales",
-    "resizable-bar-smart-access-memory": "Resizable BAR et SAM",
-    "desinstaller-pilote-graphique-ddu": "Pilote graphique propre (DDU)",
-    "planification-gpu-acceleree-materiel": "Planification GPU accélérée",
-    "windows-11-jeux-fenetres": "Optimisations des jeux fenêtrés",
-    "mode-jeu-windows-11": "Mode Jeu de Windows 11",
-    "fps-instables-pc": "FPS instables",
-    "jeu-plante-crash-pc": "Jeu qui plante sur PC",
-    "discord-overlay-acceleration-materielle-performances": "Discord : overlay et accélération matérielle",
-    "activer-secure-boot-tpm-2-0": "Secure Boot et TPM 2.0",
-    "desinstaller-edge": "Edge en arrière-plan",
-    "liberer-espace-disque-windows-11": "Libérer de l'espace disque",
-    "pc-lent-windows": "PC lent sous Windows",
-    "unexpected-store-exception": "Disque, mémoire ou pilote ?",
-    "demarrage-lent-windows-11": "Démarrage lent",
-    "pc-lent-apres-mise-a-jour-windows-11": "PC lent après une mise à jour",
-    "ecran-bleu-windows-11": "Écran bleu : diagnostic",
-    "ping-eleve-pertes-paquets": "Ping élevé et pertes de paquets",
-    "optimisation_latence_reseau": "Latence réseau : réglages Ethernet",
-}
 
 
 def _item(id_, group, title, state, detail, action=None, fix=None, reading="", guide=None):
@@ -476,8 +507,9 @@ def _overlay_lines(out, statuses):
         out.append(item)
 
 
-def checks(statuses: dict, startup_count: int | None) -> list:
-    """Les points du bilan, groupés par thème. `statuses` : état des réglages du catalogue."""
+def checks(statuses: dict, startup_count: int | None, leftovers: int | None = None) -> list:
+    """Les points du bilan, groupés par thème. `statuses` : état des réglages du catalogue ; `leftovers` : nombre de
+    réglages gênants trouvés par la page Réparer."""
     with ThreadPoolExecutor(max_workers=4) as pool:  # les mesures lentes en parallèle (environ cinq secondes)
         f_wmi, f_nv, f_tpm = pool.submit(wmi), pool.submit(nvidia), pool.submit(tpm_state)
         gw = gateway()
@@ -540,6 +572,22 @@ def checks(statuses: dict, startup_count: int | None) -> list:
         elif speed:
             out.append(_item("ram", CPU, "Vitesse de la mémoire", "ok", f"{size} {kind} à {speed} MT/s.".replace("  ", " "),
                              reading=f"{speed} MT/s", guide="activer-xmp-expo-ram"))
+
+    channels = memory_channels(mem)
+    if channels:
+        sticks, used = channels
+        one = sticks == 1
+        if one or used == 1:
+            out.append(_item("ram-channel", CPU, "Double canal", "warn",
+                             ("Une seule barrette : la mémoire travaille sur un seul canal, deux fois moins rapide. Une deuxième "
+                              "barrette identique est souvent le gain le moins cher en jeu." if one else
+                              f"Vos {sticks} barrettes sont sur le même canal : déplacez-les dans les emplacements indiqués par le "
+                              "manuel de la carte mère, en général A2 et B2."),
+                             _guide_action("16-go-ram-suffisant-pour-jouer", "Vérifier mes barrettes"),
+                             reading="1 barrette" if one else "1 canal", guide="16-go-ram-suffisant-pour-jouer"))
+        elif used:
+            out.append(_item("ram-channel", CPU, "Double canal", "ok", f"{sticks} barrettes sur {used} canaux.",
+                             reading=f"{used} canaux", guide="16-go-ram-suffisant-pour-jouer"))
 
     osd = w.get("os") or {}
     try:
@@ -620,7 +668,14 @@ def checks(statuses: dict, startup_count: int | None) -> list:
                              _guide_action("ecran-144hz-bloque-60hz", "Câble et prise"), reading="Carte mère",
                              guide="ecran-144hz-bloque-60hz"))
 
-    cur, best = refresh_rates()
+    shown = screens()
+    cur, best = shown[0][:2] if shown else refresh_rates()[:2]
+    for number, (now, top, size) in enumerate(shown[1:], start=2):
+        if now < top:
+            out.append(_item(f"display-{number}", GPU, f"Fréquence de l'écran {number}", "info",
+                             f"Votre écran {number} ({size}) tourne à {now} Hz et peut afficher {top} Hz.",
+                             {"type": "open", "uri": "ms-settings:display-advanced", "label": "Ouvrir l'affichage avancé"},
+                             reading=f"{now} Hz", guide="ecran-144hz-bloque-60hz"))
     if cur and best and cur < best:
         out.append(_item("display", GPU, "Fréquence de l'écran", "warn",
                          f"L'écran tourne à {cur} Hz alors qu'il peut afficher {best} Hz : vous voyez moins d'images que "
@@ -642,6 +697,22 @@ def checks(statuses: dict, startup_count: int | None) -> list:
             out.append(_item("gpu-temp", GPU, "Température de la carte graphique", "ok",
                              f"{nv['temp']:.0f} °C au repos, sans ralentissement thermique.",
                              reading=f"{nv['temp']:.0f} °C", guide="temperature-cpu-gpu-normale"))
+        lanes, lanes_max = nv.get("lanes") or 0, nv.get("lanes_max") or 0
+        if lanes and lanes_max:
+            if lanes <= lanes_max // 4 and not laptop:
+                out.append(_item("pcie", GPU, "Emplacement de la carte graphique", "warn",
+                                 f"La carte communique sur {lanes} lignes PCIe au lieu de {lanes_max} : elle est sans doute dans le "
+                                 "mauvais emplacement. Placez-la dans celui qui est le plus proche du processeur.",
+                                 _guide_action("gpu-sous-utilise", "Vérifier le branchement"), reading=f"x{lanes}",
+                                 guide="gpu-sous-utilise"))
+            elif lanes < lanes_max:
+                out.append(_item("pcie", GPU, "Emplacement de la carte graphique", "info",
+                                 f"{lanes} lignes PCIe sur {lanes_max} possibles : un autre emplacement occupé (SSD, carte) ou le "
+                                 "processeur peut partager ces lignes. L'écart en jeu est faible.", reading=f"x{lanes}",
+                                 guide="gpu-sous-utilise"))
+            else:
+                out.append(_item("pcie", GPU, "Emplacement de la carte graphique", "ok",
+                                 f"{lanes} lignes PCIe, le maximum de la carte.", reading=f"x{lanes}", guide="gpu-sous-utilise"))
         if nv.get("bar1"):
             if nv["bar1"] >= 0.9 * nv["vram"]:
                 out.append(_item("rebar", GPU, "Resizable BAR", "ok", "Actif : le processeur accède à toute la mémoire "
@@ -678,19 +749,43 @@ def checks(statuses: dict, startup_count: int | None) -> list:
                 "Activée.", "Désactivée : nécessaire pour la génération d'images DLSS. Effet variable sur la latence.",
                 "Marche", "Arrêt")
 
-    wo = windowed_optimizations()
-    if wo == "1":
+    wo = statuses.get("windowed_games")
+    if wo == "on":
         out.append(_item("windowed", GPU, "Optimisations des jeux fenêtrés", "ok", "Activées pour les jeux DirectX 10 et 11 "
                          "en fenêtre ou sans bordure.", reading="Marche", guide="windows-11-jeux-fenetres"))
-    else:
+    elif wo:
         out.append(_item("windowed", GPU, "Optimisations des jeux fenêtrés", "info",
-                         ("Désactivées. " if wo == "0" else "Réglage par défaut de Windows. ")
-                         + "Elles peuvent réduire la latence des jeux DirectX 10 et 11 en mode fenêtré ou sans bordure : "
-                         "à essayer, puis comparer.", {"type": "open", "uri": "ms-settings:display-advancedgraphics",
-                                                       "label": "Ouvrir les graphiques"},
-                         reading="Arrêt" if wo == "0" else "Défaut", guide="windows-11-jeux-fenetres"))
+                         "Elles peuvent réduire la latence des jeux DirectX 10 et 11 en fenêtre ou sans bordure : à essayer, puis "
+                         "comparer.", {"type": "tweak", "id": "windowed_games", "label": "Voir le réglage"},
+                         reading="Arrêt", guide="windows-11-jeux-fenetres"))
 
     # ---- Windows et jeux
+    support = windows_support()
+    if support:
+        version, end, days = support
+        if days < 0:
+            out.append(_item("windows", WIN, "Version de Windows", "warn",
+                             f"Windows 11 {version} ne reçoit plus de correctifs de sécurité depuis le {end} (éditions Famille et "
+                             "Professionnel). Installez la version suivante depuis Windows Update : elle est gratuite.",
+                             {"type": "open", "uri": "ms-settings:windowsupdate", "label": "Ouvrir Windows Update"}, reading=version,
+                             guide="windows-update-bloque-windows-11"))
+        elif days < 90:
+            out.append(_item("windows", WIN, "Version de Windows", "info",
+                             f"Windows 11 {version} ne recevra plus de correctifs après le {end}.",
+                             {"type": "open", "uri": "ms-settings:windowsupdate", "label": "Ouvrir Windows Update"}, reading=version,
+                             guide="windows-update-bloque-windows-11"))
+        else:
+            out.append(_item("windows", WIN, "Version de Windows", "ok",
+                             f"Windows 11 {version}, suivi par Microsoft jusqu'au {end}.", reading=version,
+                             guide="windows-update-bloque-windows-11"))
+    if leftovers:
+        out.append(_item("leftovers", WIN, "Réglages à réparer", "warn",
+                         f"{leftovers} réglage{'s' if leftovers > 1 else ''} gêne{'nt' if leftovers > 1 else ''} Windows ou sa sécurité : un "
+                         "ancien logiciel d'optimisation, un tutoriel ou un choix passé a pu les laisser.",
+                         {"type": "page", "page": "repair", "label": "Voir et réparer"}, reading=str(leftovers)))
+    elif leftovers == 0:
+        out.append(_item("leftovers", WIN, "Réglages à réparer", "ok", "Aucun réglage gênant trouvé.",
+                         reading="Aucun"))
     if game_mode_off():
         out.append(_item("game_mode", WIN, "Mode Jeu", "warn", "Désactivé : Windows ne donne plus la priorité au jeu en cours "
                          "et peut installer des mises à jour pendant que vous jouez.",
@@ -735,6 +830,13 @@ def checks(statuses: dict, startup_count: int | None) -> list:
     except OSError:
         pass
 
+    for letter, free_bytes, total_bytes in other_drives(drive):
+        if free_bytes / total_bytes < 0.10:
+            out.append(_item("disk-" + letter[0].lower(), DISK, f"Place sur le disque {letter}", "warn",
+                             f"Il reste {format_size(free_bytes)} ({_pct(free_bytes / total_bytes)}) : les mises à jour des jeux demandent "
+                             "souvent autant de place que le jeu lui-même, et un SSD presque plein ralentit.",
+                             reading=_pct(free_bytes / total_bytes), guide="liberer-espace-disque-windows-11"))
+
     disk = w.get("disk") or {}
     if disk.get("MediaType"):
         kind = {"HDD": "Disque dur", "SSD": "SSD"}.get(disk["MediaType"], disk.get("BusType") or "Disque")
@@ -756,6 +858,19 @@ def checks(statuses: dict, startup_count: int | None) -> list:
             out.append(_item("disk-health", DISK, "État du disque système", "ok",
                              f"« {disk.get('FriendlyName', '')} », en bon état selon Windows.", reading=kind,
                              guide="unexpected-store-exception"))
+
+    boots = [b for b in _list(w.get("boot")) if b.get("Ms")]
+    if boots:
+        seconds = boots[0]["Ms"] / 1000
+        others = [f"{b['Ms'] / 1000:.0f} s" for b in boots[1:]]
+        try:
+            day = f"{datetime.strptime(boots[0]['Date'], '%Y-%m-%d'):%d/%m}"
+        except (ValueError, KeyError):
+            day = "?"
+        out.append(_item("boot", DISK, "Durée du démarrage", "info",
+                         f"{seconds:.0f} secondes le {day}, d'après le journal de Windows"
+                         + (f". Avant : {', '.join(others)}" if others else "") + ". Il n'y a pas de durée officielle : c'est un écart "
+                         "qui dure qui signale un problème.", reading=f"{seconds:.0f} s", guide="demarrage-lent-windows-11"))
 
     if startup_count is not None:
         if startup_count > 8:
@@ -797,6 +912,10 @@ def checks(statuses: dict, startup_count: int | None) -> list:
             out.append(_item("net-type", NET, "Connexion", "info", f"Wi-Fi ({net.get('Speed', '')}) : plus sensible aux "
                              "interférences qu'un câble. Si le jeu saccade côté réseau, comparez en Ethernet.",
                              reading="Wi-Fi", guide="ping-eleve-pertes-paquets"))
+        elif re.match(r"100? Mbps$", str(net.get("Speed") or "")):
+            out.append(_item("net-type", NET, "Connexion", "warn", f"Câble Ethernet, mais la liaison se limite à {net.get('Speed', '')} : "
+                             "presque toujours un câble abîmé ou ancien. Essayez-en un autre (catégorie 5e ou mieux), puis un "
+                             "autre port de la box.", reading=str(net.get("Speed") or ""), guide="ping-eleve-pertes-paquets"))
         else:
             out.append(_item("net-type", NET, "Connexion", "ok", f"Câble Ethernet, liaison à {net.get('Speed', '')} "
                              f"(« {net.get('Name', '')} »).", reading="Ethernet", guide="ping-eleve-pertes-paquets"))
@@ -833,10 +952,14 @@ def checks(statuses: dict, startup_count: int | None) -> list:
                  and a.get("Value") not in ("0", "")]
         names = ", ".join(f"« {a.get('DisplayName') or a['RegistryKeyword']} »" for a in saving + other)
         if saving:
+            here = statuses.get("nic_saving") in ("off", "partial")
+            saved = ", ".join(f"« {a.get('DisplayName') or a['RegistryKeyword']} »" for a in saving)
             out.append(_item("nic", NET, "Économies d'énergie de la carte Ethernet", "warn",
-                             f"Actives : {names}. Elles peuvent ajouter de la latence ; le guide indique les propriétés "
-                             "à désactiver.", _guide_action("optimisation_latence_reseau", "Régler la carte"),
-                             reading="Marche", guide="optimisation_latence_reseau"))
+                             f"Actives : {saved}. "
+                             "Elles peuvent ajouter un peu de latence.",
+                             {"type": "tweak", "id": "nic_saving", "label": "Couper"} if here else
+                             _guide_action("optimisation_latence_reseau", "Régler la carte"),
+                             "nic_saving" if here else None, "Marche", "optimisation_latence_reseau"))
         elif other:
             out.append(_item("nic", NET, "Économies d'énergie de la carte Ethernet", "info",
                              f"Aucune économie d'énergie active. Encore actives : {names}, que la configuration du guide "

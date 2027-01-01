@@ -10,7 +10,9 @@ import sys
 import time
 import winreg
 from ctypes import wintypes
+from datetime import datetime
 
+from .externe import tool
 from .registry import read_data
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -113,7 +115,7 @@ def create_restore_point(description: str):
         "-RestorePointType MODIFY_SETTINGS -ErrorAction Stop -WarningAction Continue 3>&1"
     )
     result = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        [tool("powershell"), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
         capture_output=True,
         text=True,
         encoding="oem",
@@ -126,12 +128,12 @@ def create_restore_point(description: str):
 
 
 def logoff():
-    subprocess.Popen(["shutdown", "/l"], creationflags=NO_WINDOW)
+    subprocess.Popen([tool("shutdown"), "/l"], creationflags=NO_WINDOW)
 
 
 def reboot(delay: int = 10):
     subprocess.Popen(
-        ["shutdown", "/r", "/t", str(delay), "/c", "RegTweaker : redémarrage pour finaliser les réglages."],
+        [tool("shutdown"), "/r", "/t", str(delay), "/c", "RegTweaker : redémarrage pour finaliser les réglages."],
         creationflags=NO_WINDOW,
     )
 
@@ -244,6 +246,80 @@ def refresh_explorer() -> None:
     """Demande à l'Explorateur de relire ses options d'affichage (extensions, fichiers cachés…)."""
     ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)  # SHCNE_ASSOCCHANGED
     broadcast_setting_change("ShellState")
+
+
+# ---------------------------------------------------------------- redémarrer l'Explorateur
+SHELL_HELPERS = ("startmenuexperiencehost.exe", "searchhost.exe", "searchapp.exe")
+
+
+def _kernel():
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(ctypes.c_ulonglong)] * 4
+    return k32
+
+
+def _shell_pid() -> int:
+    """Le processus explorer.exe qui affiche le bureau et la barre des tâches."""
+    u32 = ctypes.WinDLL("user32")
+    u32.GetShellWindow.restype = wintypes.HWND
+    u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    pid = wintypes.DWORD()
+    hwnd = u32.GetShellWindow()
+    if hwnd:
+        u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value
+
+
+def shell_started() -> datetime | None:
+    """Heure de lancement de l'Explorateur en cours."""
+    pid = _shell_pid()
+    if not pid:
+        return None
+    k32 = _kernel()
+    handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        created, other = ctypes.c_ulonglong(), [ctypes.c_ulonglong() for _ in range(3)]
+        if not k32.GetProcessTimes(handle, ctypes.byref(created), *[ctypes.byref(x) for x in other]):
+            return None
+        return datetime.fromtimestamp(created.value / 10_000_000 - 11644473600)
+    finally:
+        k32.CloseHandle(handle)
+
+
+def restart_explorer(processes, start, timeout=10.0) -> bool:
+    """Ferme l'Explorateur, le menu Démarrer et la recherche, puis attend le retour du bureau. Windows le relance souvent
+    de lui-même ; sinon `start` l'ouvre, et Windows lui rend alors les droits ordinaires de la session.
+    `processes` : [(pid, parent, nom)] de la session."""
+    k32 = _kernel()
+    shell = _shell_pid()
+    if not shell:
+        return False
+    targets = [pid for pid, _, name in processes if name in SHELL_HELPERS] + [shell]
+    for pid in targets:
+        handle = k32.OpenProcess(0x0001 | 0x00100000, False, pid)  # TERMINATE | SYNCHRONIZE
+        if handle:
+            try:
+                k32.TerminateProcess(handle, 1)  # code 1 : pour Windows, un arrêt anormal, donc une relance automatique
+                k32.WaitForSingleObject(handle, 3000)
+            finally:
+                k32.CloseHandle(handle)
+    begin, helped = time.monotonic(), False
+    while time.monotonic() - begin < timeout:
+        time.sleep(0.25)
+        now = _shell_pid()
+        if now and now != shell:
+            return True
+        if not helped and not now and time.monotonic() - begin > 2:
+            helped = True
+            start()
+    return False
 
 
 def copy_text(text: str) -> bool:

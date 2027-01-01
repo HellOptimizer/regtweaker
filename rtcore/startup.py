@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Applications lancées à l'ouverture de session.
+"""Ce qui se lance à l'ouverture de session : applications classiques, applications du Microsoft Store et tâches planifiées.
 
-Même mécanisme que le Gestionnaire des tâches (onglet Démarrage) et Paramètres › Applications › Démarrage :
-la clé StartupApproved. Rien n'est supprimé : une application désactivée peut être réactivée à tout moment,
-ici ou depuis Windows.
+Même mécanisme que le Gestionnaire des tâches (onglet Démarrage) et Paramètres › Applications › Démarrage : la clé
+StartupApproved pour les applications classiques, la valeur State de la tâche de démarrage pour celles du Store. Les
+tâches planifiées, que ces deux écrans ne montrent pas, passent par la commande schtasks. Rien n'est supprimé : tout
+peut être réactivé à tout moment, ici ou depuis Windows.
 """
 from __future__ import annotations
 
@@ -12,29 +13,42 @@ import os
 import re
 import shutil
 import time
-from dataclasses import dataclass
+import winreg
+from xml.etree import ElementTree
 
-from .registry import enum_values, normalize_key, read_value, write_value
+from . import externe
+from .ecriture import Op
+from .registry import WOW64, enum_values, read_data, read_value, split_key
 
 APPROVED = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved"
 HKCU, HKLM = "HKEY_CURRENT_USER", "HKEY_LOCAL_MACHINE"
 
 
-@dataclass(frozen=True)
-class ApprovedRef:
-    """Valeur StartupApproved d'une application (sauvegardée comme les réglages)."""
+PACKAGES = HKCU + r"\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel"
+STORE_ON, STORE_OFF = 2, 1  # états de Microsoft : 0 et 1 désactivée, 2 activée, 3 et 4 imposée par une stratégie
+TASKS_ROOT = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "Tasks")
+TASK_NS = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
 
-    key: str
-    name: str
-    type: str = "REG_BINARY"
 
-    @property
-    def ident(self):
-        return (normalize_key(self.key).lower(), self.name.lower())
+# Dossiers de l'utilisateur de la session, quand RegTweaker tourne sous un autre compte
+_profile = ""
+
+
+def use_profile(path: str) -> None:
+    global _profile
+    _profile = path or ""
+
+
+def user_folder(name: str) -> str:
+    """APPDATA, LOCALAPPDATA ou TEMP de l'utilisateur à l'écran."""
+    if _profile:
+        return os.path.join(_profile, {"APPDATA": r"AppData\Roaming", "LOCALAPPDATA": r"AppData\Local",
+                                       "TEMP": r"AppData\Local\Temp"}[name])
+    return os.environ.get(name) or ""
 
 
 def _sources():
-    appdata = os.environ.get("APPDATA", "")
+    appdata = user_folder("APPDATA")
     programdata = os.environ.get("ProgramData", r"C:\ProgramData")
     return [
         ("user", "run", HKCU + r"\Software\Microsoft\Windows\CurrentVersion\Run", "Run"),
@@ -64,13 +78,27 @@ def is_enabled(approved_key, name) -> bool:
     return value["data"][0] % 2 == 0  # 02 = activée, 03 = désactivée (Gestionnaire des tâches)
 
 
-def set_enabled(item, enabled: bool) -> None:
+def toggle(item, enabled: bool) -> tuple[list, list]:
+    """(écritures du registre, changements par commande) qui activent ou désactivent cet élément."""
+    if item["kind"] == "task":
+        return [], [("task:" + item["name"], "on" if enabled else "off")]
+    if item["kind"] == "store":
+        return [Op(item["approved_key"], "State", True, "REG_DWORD", STORE_ON if enabled else STORE_OFF)], []
     if enabled:
         data = bytes([2]) + bytes(11)
     else:
         filetime = int((time.time() + 11644473600) * 10_000_000)
         data = bytes([3, 0, 0, 0]) + filetime.to_bytes(8, "little")
-    write_value(item["approved_key"], item["approved_name"], "REG_BINARY", data)
+    return [Op(item["approved_key"], item["approved_name"], True, "REG_BINARY", data)], []
+
+
+def item_enabled(item) -> bool:
+    """État relu dans Windows."""
+    if item["kind"] == "task":
+        return externe.read("task:" + item["name"]) == "on"
+    if item["kind"] == "store":
+        return read_data(item["approved_key"], "State", 0) in (STORE_ON, 4)
+    return is_enabled(item["approved_key"], item["approved_name"])
 
 
 def _exe_from_command(command: str) -> str:
@@ -90,7 +118,7 @@ def _exe_from_command(command: str) -> str:
 def _version_info(path: str) -> dict:
     """Description et éditeur d'un exécutable (ressource VERSIONINFO)."""
     try:
-        version = ctypes.windll.version
+        version = externe.dll("version")
         size = version.GetFileVersionInfoSizeW(path, None)
         if not size:
             return {}
@@ -122,7 +150,130 @@ def _clean_name(name: str) -> str:
     return base.replace("_", " ").strip() or name
 
 
-def list_items():
+# ---------------------------------------------------------------- applications du Microsoft Store
+def _subkeys(path: str) -> list:
+    try:
+        hive, sub = split_key(path)
+        with winreg.OpenKey(hive, sub, 0, winreg.KEY_READ | WOW64) as key:
+            return [winreg.EnumKey(key, i) for i in range(winreg.QueryInfoKey(key)[0])]
+    except OSError:
+        return []
+
+
+def _resolve(text: str, full_name: str, package: str) -> str:
+    """Nom affiché d'une application du Store : souvent un renvoi vers ses fichiers de langue."""
+    if text.startswith("ms-resource:"):
+        rest = text[len("ms-resource:"):]
+        path = rest if rest.startswith("//") else f"//{package}/{'' if '/' in rest else 'Resources/'}{rest.lstrip('/')}"
+        text = f"@{{{full_name}?ms-resource:{path}}}"
+    if not text.startswith("@"):
+        return text.strip()
+    buffer = ctypes.create_unicode_buffer(512)
+    try:
+        if ctypes.windll.shlwapi.SHLoadIndirectString(text, buffer, len(buffer), None) == 0:
+            return buffer.value.strip()
+    except (OSError, AttributeError):
+        pass
+    return ""
+
+
+def _plain_package(name: str) -> str:
+    """« 5319275A.WhatsAppDesktop » : « WhatsApp Desktop »."""
+    tail = name.split(".", 1)[1] if "." in name else name
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", tail.replace(".", " ")).strip()
+
+
+def _store_items() -> list:
+    installed = {}
+    for full in _subkeys(PACKAGES + r"\Repository\Packages"):
+        parts = full.split("_")
+        if len(parts) >= 5:
+            installed[f"{parts[0]}_{parts[-1]}".lower()] = full
+    items = []
+    for family in _subkeys(PACKAGES + r"\SystemAppData"):
+        full = installed.get(family.lower())
+        if not full:  # application désinstallée, dont Windows garde le réglage
+            continue
+        package = family.rsplit("_", 1)[0]
+        for task in _subkeys(f"{PACKAGES}\\SystemAppData\\{family}"):
+            key = f"{PACKAGES}\\SystemAppData\\{family}\\{task}"
+            state = read_data(key, "State", None)
+            if state not in (0, 1, 2, 3, 4):  # autre chose qu'une tâche de démarrage
+                continue
+            base = f"{PACKAGES}\\Repository\\Packages\\{full}"
+            display = _resolve(str(read_data(base, "DisplayName", "") or ""), full, package) or _plain_package(package)
+            items.append({
+                "id": f"store|{family}|{task}", "kind": "store", "name": task, "display": display, "publisher": "Microsoft Store",
+                "command": family, "scope": "user", "admin": False, "approved_key": key, "approved_name": "State",
+                "enabled": state in (STORE_ON, 4), "locked": state in (3, 4), "missing": False,
+            })
+    return items
+
+
+# ---------------------------------------------------------------- tâches planifiées à l'ouverture de session
+def parse_task(data: bytes) -> dict | None:
+    """Tâche lancée à l'ouverture de session et qui ouvre un programme : {"command", "enabled", "author"}, sinon None."""
+    try:
+        root = ElementTree.fromstring(data)
+    except (ElementTree.ParseError, ValueError, LookupError):
+        return None
+    triggers = [t for t in root.iter(TASK_NS + "LogonTrigger")
+                if (t.findtext(TASK_NS + "Enabled") or "true").strip().lower() != "false"]
+    command = root.findtext(f".//{TASK_NS}Exec/{TASK_NS}Command")
+    if not triggers or not command:
+        return None
+    settings = root.find(TASK_NS + "Settings")
+    state = (settings.findtext(TASK_NS + "Enabled") if settings is not None else None) or "true"
+    return {"command": command.strip().strip('"'), "enabled": state.strip().lower() != "false",
+            "author": (root.findtext(f".//{TASK_NS}RegistrationInfo/{TASK_NS}Author") or "").strip()}
+
+
+def _task_items() -> list:
+    """Les tâches de Windows (dossier Microsoft) ne sont jamais proposées. Droits administrateur nécessaires."""
+    items, stack = [], [TASKS_ROOT]
+    while stack:
+        folder = stack.pop()
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            continue
+        for entry in entries:
+            name = entry.path[len(TASKS_ROOT):]
+            if entry.is_dir(follow_symlinks=False):
+                if name.lower() != "\\microsoft":
+                    stack.append(entry.path)
+                continue
+            try:
+                with open(entry.path, "rb") as handle:
+                    task = parse_task(handle.read(1 << 20))
+            except OSError:
+                continue
+            if task is None:
+                continue
+            exe = os.path.expandvars(task["command"])
+            info = _version_info(exe) if exe.lower().endswith(".exe") and os.path.isfile(exe) else {}
+            items.append({
+                "id": "task|" + name, "kind": "task", "name": name, "display": info.get("description") or entry.name,
+                "publisher": info.get("company", ""), "command": task["command"], "scope": "machine", "admin": True,
+                "approved_key": "", "approved_name": "", "enabled": task["enabled"], "locked": False,
+                "missing": os.path.isabs(exe) and not os.path.isfile(exe),
+            })
+    return items
+
+
+def list_items(admin=True):
+    items = _classic_items() + _store_items()
+    names = [i["display"] for i in items if i["kind"] == "store"]
+    for item in items:  # une application du Store peut lancer deux tâches : leur nom les distingue
+        if item["kind"] == "store" and names.count(item["display"]) > 1:
+            item["publisher"] = f"Microsoft Store, {item['name']}"
+    if admin:
+        items += _task_items()
+    items.sort(key=lambda i: i["display"].lower())
+    return items
+
+
+def _classic_items():
     items = []
     for scope, kind, location, subkey in _sources():
         approved_key = _approved_key(scope, subkey)
@@ -146,6 +297,7 @@ def list_items():
             items.append(
                 {
                     "id": f"{subkey}|{scope}|{name}",
+                    "kind": "classic",
                     "name": name,
                     "display": display,
                     "publisher": info.get("company", ""),
@@ -155,7 +307,8 @@ def list_items():
                     "approved_key": approved_key,
                     "approved_name": name,
                     "enabled": is_enabled(approved_key, name),
+                    "locked": False,
+                    "missing": bool(exe) and os.path.isabs(exe) and not os.path.isfile(exe),
                 }
             )
-    items.sort(key=lambda i: i["display"].lower())
     return items

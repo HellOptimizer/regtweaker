@@ -7,6 +7,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
 ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" } [c]));
 const nb = (s) => String(s ?? "").replace(/ ([:;!?»])/g, " $1").replace(/« /g, "« ");
 const plural = (n, s = "s") => (n > 1 ? s : "");
+const regKey = (key) => esc(key).replace(/\\/g, "\\<wbr>"); // une clé se coupe après une barre, pas au milieu d'un mot
 const icon = (id, cls = "") => `<svg class="${cls}"><use href="#${id}"/></svg>`;
 
 const S = {
@@ -18,7 +19,7 @@ const S = {
   cats: [],
   statuses: {},
   errors: {},
-  pending: { session: 0, reboot: 0 },
+  pending: { explorer: [], session: [], reboot: [] },
   dismissed: "",
   backup: null,
   restorePoint: { enabled: true },
@@ -28,8 +29,22 @@ const S = {
   cleanSel: new Set(),
   cleanScanning: true,
   cleanResult: null,
-  history: [],
+  log: [],
   lastSeq: 0,
+  actions: [], // historique gardé d'un lancement à l'autre
+  openActions: new Set(),
+  details: {}, // valeurs d'un réglage, lues quand on les demande
+  repair: null,
+  ignored: new Set(),
+  otherUser: null,
+  managed: false,
+  news: false,
+  previousWindows: false,
+  profils: { pcs: [], envies: [] },
+  pc: "",
+  envies: new Set(),
+  picked: null, // réglages proposés par le choix guidé
+  pickedOff: new Set(),
   busy: new Set(),
   openDetails: new Set(),
   openAdvanced: new Set(),
@@ -65,8 +80,17 @@ async function boot() {
   S.backup = st.backup;
   S.pending = st.pending;
   S.restorePoint = st.restorePoint;
-  S.history = st.history || [];
-  S.lastSeq = S.history.reduce((m, e) => Math.max(m, e.seq || 0), 0);
+  S.log = st.log || [];
+  S.lastSeq = S.log.reduce((m, e) => Math.max(m, e.seq || 0), 0);
+  S.actions = st.historique || [];
+  S.repair = st.repair;
+  S.ignored = new Set(st.ignored || []);
+  S.otherUser = st.otherUser;
+  S.managed = st.managed;
+  S.previousWindows = st.previousWindows;
+  S.profils = st.profils;
+  S.news = st.returning && st.seenVersion !== st.app.version;
+  if (!st.returning) api().seen_version(); // première installation : rien de « nouveau » à annoncer
   S.cleanupItems = st.cleanupItems;
   S.cleanupItems.forEach((i) => i.default && !i.locked && S.cleanSel.add(i.id));
   S.app = st.app;
@@ -127,6 +151,9 @@ function onEvent(e) {
       S.busy.delete("t:" + e.id);
       refreshBilan();
       if (e.status) S.statuses[e.id] = e.status;
+      delete S.details[e.id];
+      if (S.openDetails.has(e.id)) loadDetails(e.id);
+      if (!e.error && !e.quiet && e.action) undoToast(S.byId[e.id].name, e.on, e.action);
       if (e.error) {
         S.errors[e.id] = e.error;
         if (!e.quiet) toast(`${S.byId[e.id].name} : ${e.error}`, "error");
@@ -134,8 +161,22 @@ function onEvent(e) {
       render();
       break;
     case "pending":
-      S.pending = { session: e.session, reboot: e.reboot };
+      S.pending = { explorer: e.explorer, session: e.session, reboot: e.reboot };
       render();
+      break;
+    case "historique":
+      S.actions = e.items;
+      render();
+      break;
+    case "repair": {
+      const { kind, ...repair } = e;
+      S.repair = repair;
+      refreshBilan();
+      render();
+      break;
+    }
+    case "theme":
+      document.documentElement.dataset.theme = e.theme;
       break;
     case "backup":
       S.backup = e;
@@ -176,12 +217,12 @@ function onEvent(e) {
     case "log":
       if (e.seq && e.seq <= S.lastSeq) break; // déjà reçu avec l'état initial
       S.lastSeq = Math.max(S.lastSeq, e.seq || 0);
-      S.history.push(e);
-      if (S.history.length > 300) S.history.shift();
-      if (S.page === "backup") render();
+      S.log.push(e);
+      if (S.log.length > 300) S.log.shift();
+      if (S.page === "history") render();
       break;
     case "toast":
-      toast(e.text, e.level === "error" ? "error" : "info");
+      toast(e.text, e.level);
       break;
     case "partie_scan":
     case "partie_live":
@@ -234,6 +275,9 @@ function draw() {
   const body = cat ? pageCategory(cat) :
     S.page === "jeu" ? pageJeu() :
     S.page === "bilan" ? pageBilan() :
+    S.page === "repair" ? pageRepair() :
+    S.page === "choose" ? pageChoose() :
+    S.page === "history" ? pageHistory() :
     S.page === "startup" ? pageStartup() :
     S.page === "cleanup" ? pageCleanup() :
     S.page === "backup" ? pageBackup() :
@@ -253,10 +297,12 @@ function renderNav() {
     const list = S.tweaks.filter((t) => t.category === c.id);
     return `<small>${list.filter(isOn).length}/${list.length}</small>`;
   };
-  $("#nav").innerHTML = `<div class="branch root">${node("home", "Accueil")}${node("bilan", "Bilan de performance")}</div>
-    <div class="branch"><p class="nav-section">Réglages</p>${S.cats.map((c) => node(c.id, c.name, count(c))).join("")}</div>
+  const todo = repairList().length;
+  const badge = todo ? `<small class="badge" title="${todo} à réparer">${todo}</small>` : "";
+  $("#nav").innerHTML = `<div class="branch root">${node("home", "Accueil")}${node("bilan", "Bilan de performance")}${node("repair", "Réparer", badge)}</div>
+    <div class="branch"><p class="nav-section">Réglages</p>${node("choose", "Choisir pour mon PC")}${S.cats.map((c) => node(c.id, c.name, count(c))).join("")}</div>
     <div class="branch"><p class="nav-section">Outils</p>${node("startup", "Applications au démarrage")}${node("cleanup", "Nettoyage")}
-      ${node("backup", "Sauvegarde")}${node("about", "À propos")}</div>`;
+      ${node("history", "Historique")}${node("backup", "Sauvegarde")}${node("about", "À propos")}</div>`;
   renderLaunch();
 }
 
@@ -271,8 +317,24 @@ const SYNONYMS = {
   game_dvr: "xbox game bar enregistrement capture dvr", power_throttling: "cpu bridage", timer_resolution: "timer minuterie",
   usb_suspend: "deconnexion peripherique", hibernate: "hiberfil disque espace", delivery_opt: "bande passante reseau partage",
   driver_updates: "pilote driver windows update", diagnostics: "telemetrie donnees", widgets: "meteo actualites",
-  extensions: "exe txt", nic_power: "ethernet carte reseau",
+  extensions: "exe txt", nic_power: "ethernet carte reseau", nic_saving: "eee green ethernet vert latence ping", edge_ads: "pub msn actualites coupons bing",
+  typing_data: "clavier telemetrie encre stylet", online_speech: "micro dictee cortana", language_list: "pistage empreinte navigateur",
+  recent_files: "historique explorateur demarrer recommande", dark_mode: "theme noir nuit", taskbar_left: "barre taches centre windows 10",
+  search_icon: "loupe zone recherche", task_view: "bureaux virtuels", clock_seconds: "heure", compact_explorer: "densite espacement",
+  numlock: "pave numerique clavier verrouillage", fast_startup: "demarrage rapide arret eteindre", active_hours: "windows update heures activite",
+  xbox_button: "manette guide game bar", windowed_games: "fenetre sans bordure latence flip",
 };
+
+/* les autres pages, retrouvées par ce qu'on y fait */
+const PLACES = [
+  ["repair", "Réparer", "reparer mauvais reglages optimiseur tweak nuisible uac defender windows update bloque hpet services"],
+  ["cleanup", "Nettoyage", "nettoyer espace disque temporaire corbeille shader dxcache cache nvidia amd pilote plantage"],
+  ["startup", "Applications au démarrage", "demarrage lancement taches planifiees autostart"],
+  ["history", "Historique", "annuler revenir arriere historique actions"],
+  ["backup", "Sauvegarde", "sauvegarde export import restauration reg tout annuler"],
+  ["choose", "Choisir pour mon PC", "profil portable jeu conseil aide debutant"],
+  ["jeu", "Priorité au jeu", "fermer applications partie jouer fps"],
+];
 
 function search(text) {
   S.query = text.trim();
@@ -284,21 +346,31 @@ function search(text) {
 function found() {
   const words = plain(S.query).split(/\s+/).filter(Boolean);
   return S.tweaks.filter((t) => {
-    const values = t.details.map((d) => d.name).join(" ");
+    const values = t.names.join(" ");
     const text = plain(`${t.name} ${t.description} ${t.note} ${values} ${SYNONYMS[t.id] || ""}`);
     return words.every((w) => text.includes(w));
   });
 }
 
+/* points du bilan et pages dont le nom correspond */
+function foundElsewhere() {
+  const words = plain(S.query).split(/\s+/).filter(Boolean);
+  const match = (text) => words.every((w) => plain(text).includes(w));
+  return PLACES.filter(([, name, text]) => match(`${name} ${text}`)).map(([id, name]) => [id, name, "Page"])
+    .concat((S.bilan || []).filter((b) => match(b.title)).map((b) => ["bilan", b.title, b.reading ? `Bilan : ${b.reading}` : "Bilan"]));
+}
+
 function pageSearch() {
-  const list = found();
+  const list = found(), places = foundElsewhere();
   const n = list.length;
-  const head = `<div class="page-head"><h1>${n ? `${n} réglage${plural(n)}` : "Aucun réglage"}</h1>
-    <p>${n ? "Trouvé" + plural(n) + " pour" : "Rien ne correspond à"} « ${esc(S.query)} ». <button class="linkish" data-action="search-clear">Effacer la recherche</button></p></div>`;
-  if (!n) return head + `<p class="hint">Essayez un mot plus court : « pub », « souris », « veille », « IA ». Les points mesurés, comme la fréquence
-    de l'écran, sont dans le <button class="linkish" data-go="bilan">bilan de performance</button>.</p>`;
+  const head = `<div class="page-head"><h1>${n ? `${n} réglage${plural(n)}` : places.length ? "Aucun réglage, mais…" : "Aucun résultat"}</h1>
+    <p>${n ? "Trouvé" + plural(n) + " pour" : "Pour"} « ${esc(S.query)} ». <button class="linkish" data-action="search-clear">Effacer la recherche</button></p></div>`;
+  const others = places.length ? `<h2 class="section-title">Ailleurs dans RegTweaker</h2><div class="group">${places.map(([id, name, where]) =>
+    `<button class="row clickable" data-go="${id}"><div class="row-main"><div class="row-title">${esc(nb(name))}</div></div>
+      <div class="row-side"><span class="size">${esc(nb(where))}</span>${icon("i-chevron", "go")}</div></button>`).join("")}</div>` : "";
+  if (!n) return head + (others || `<p class="hint">Essayez un mot plus court : « pub », « souris », « veille », « IA ».</p>`);
   return head + S.cats.filter((c) => list.some((t) => t.category === c.id)).map((c) => `<h2 class="section-title">${esc(c.name)}</h2>
-    <div class="group trunk">${list.filter((t) => t.category === c.id).map(rowTweak).join("")}</div>`).join("");
+    <div class="group trunk">${list.filter((t) => t.category === c.id).map(rowTweak).join("")}</div>`).join("") + others;
 }
 
 function onShortcut(ev) {
@@ -310,6 +382,9 @@ function onShortcut(ev) {
   } else if (ev.key === "Escape" && S.query) {
     search("");
     $("#q").focus();
+  } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z" && ev.target.tagName !== "INPUT") {
+    const last = S.actions.find((a) => !a.undone);
+    if (last) askUndo(last);
   }
 }
 
@@ -341,18 +416,32 @@ function banners() {
       `<div class="banner danger">${icon("i-lock")}<div class="text"><b>Mode limité</b><span>Sans droits administrateur, les réglages du système sont verrouillés.</span></div>
       <div class="actions"><button class="btn small primary" data-action="elevate">Relancer en administrateur</button></div></div>`;
   }
-  const key = `${S.pending.reboot}:${S.pending.session}`;
-  if (S.dismissed !== key && (S.pending.reboot || S.pending.session)) {
-    const reboot = S.pending.reboot > 0;
-    const n = reboot ? S.pending.reboot + S.pending.session : S.pending.session;
-    html +=
-      `<div class="banner warn">${icon(reboot ? "i-restart" : "i-logout")}<div class="text">
-      <b>${reboot ? "Redémarrage nécessaire" : "Reconnexion nécessaire"}</b>
-      <span>${n} modification${plural(n)} prendr${n > 1 ? "ont" : "a"} effet ${reboot ? "après le redémarrage du PC" : "à votre prochaine ouverture de session"}.</span></div>
-      <div class="actions"><button class="btn small ghost" data-action="dismiss">Plus tard</button>
-      <button class="btn small primary" data-action="${reboot ? "reboot" : "logoff"}">${reboot ? "Redémarrer" : "Se déconnecter"}</button></div></div>`;
+  if (S.otherUser) {
+    html += `<div class="banner calm">${icon("i-info")}<div class="text"><b>Réglages appliqués à ${esc(S.otherUser)}</b>
+      <span>${esc(nb("RegTweaker a été ouvert avec le mot de passe d'un autre compte. Il règle quand même la session ouverte à l'écran."))}</span></div></div>`;
   }
-  return html;
+  return html + pendingBanner();
+}
+
+/* ce qui attend : l'Explorateur se relance sans rien fermer, c'est donc la première étape proposée */
+const pendingKey = () => JSON.stringify(S.pending);
+
+function pendingBanner() {
+  const { explorer, session, reboot } = S.pending;
+  if (S.dismissed === pendingKey() || !(explorer.length || session.length || reboot.length)) return "";
+  const names = (list) => list.slice(0, 3).join(", ") + (list.length > 3 ? ` et ${list.length - 3} autre${plural(list.length - 3)}` : "");
+  const later = `<button class="btn small ghost" data-action="dismiss">Plus tard</button>`;
+  const show = (ic, title, text, action, label) => `<div class="banner warn">${icon(ic)}<div class="text"><b>${title}</b><span>${esc(nb(text))}</span></div>
+      <div class="actions">${later}<button class="btn small primary" data-action="${action}">${label}</button></div></div>`;
+  if (explorer.length) {
+    const rest = reboot.length + session.length;
+    return show("i-refresh", "Explorateur à relancer", `En attente : ${names(explorer)}. La barre des tâches disparaît quelques secondes, vos applications restent ouvertes.`
+      + (rest ? ` ${rest} autre${plural(rest)} réglage${plural(rest)} attend${rest > 1 ? "ent" : ""} ${reboot.length ? "un redémarrage du PC" : "votre prochaine ouverture de session"}.` : ""),
+      "explorer", "Relancer l'Explorateur");
+  }
+  return reboot.length ? show("i-restart", "Redémarrage nécessaire", `En attente : ${names(reboot)}.`
+      + (session.length ? " Il suffira aussi pour les réglages qui attendent une reconnexion." : ""), "reboot", "Redémarrer") :
+    show("i-logout", "Reconnexion nécessaire", `En attente : ${names(session)}.`, "logoff", "Se déconnecter");
 }
 
 /* ---------------------------------------------------------------- accueil */
@@ -393,7 +482,10 @@ function showLeaf(ev) {
 function openTweak(id, details = false) {
   const t = S.byId[id];
   if (t.advanced) S.openAdvanced.add(t.category);
-  if (details) S.openDetails.add(id);
+  if (details) {
+    S.openDetails.add(id);
+    loadDetails(id);
+  }
   go(t.category);
   const row = $(`#r-${id}`);
   if (!row) return;
@@ -410,25 +502,56 @@ function pageHome() {
   if (S.ready && todo.length) {
     next = `<section class="next"><div><h2>${todo.length} réglage${plural(todo.length)} recommandé${plural(todo.length)} à activer</h2>
         <p>${esc(nb("Moins de publicités et de sollicitations, une recherche plus rapide, des fichiers plus sûrs. Tout est sauvegardé : vous pouvez revenir en arrière à tout moment."))}</p></div>
-      <div class="actions"><button class="btn ghost" data-action="rec-list">Voir la liste</button>
-        <button class="btn primary" data-action="recommended">Activer les recommandations</button></div></section>`;
+      <div class="actions"><button class="btn primary" data-action="recommended">Activer les recommandations</button>
+        <button class="btn ghost" data-go="choose">Choisir pour mon PC</button></div></section>`;
   } else if (S.ready) {
-    next = `<section class="next done">${icon("i-check")}<p>${esc(nb(`Les ${S.tweaks.filter((t) => t.recommended).length} réglages recommandés sont en marche.`))}</p></section>`;
+    next = `<section class="next done">${icon("i-check")}<p>${esc(nb(`Les ${S.tweaks.filter((t) => t.recommended).length} réglages recommandés sont en marche.`))}
+      <button class="linkish" data-go="choose">Choisir la suite pour mon PC</button></p></section>`;
   }
   const startupOn = S.startup ? S.startup.filter((i) => i.enabled).length : 0;
   const cleanTotal = selectedCleanSize();
   const tools = [
     ["startup", "Applications au démarrage", S.startup ? `${startupOn} sur ${S.startup.length} se lance${startupOn > 1 ? "nt" : ""} avec Windows` : "Lecture…"],
     ["cleanup", "Nettoyage", S.cleanScanning && cleanTotal === null ? "Analyse…" : `${formatSize(cleanTotal || 0)} à libérer`],
+    ["history", "Historique", lastActionText()],
     ["backup", "Sauvegarde", S.backup ? `${S.backup.captured} valeurs d'origine conservées` : "Préparation…"],
   ];
   return `<div class="page-head big"><h1>${S.ready ? `${on} réglage${plural(on)} en marche` : "Analyse du PC…"}</h1>
       <p>${S.ready ? `Sur les ${total} que RegTweaker propose pour ce PC. Chaque feuille est un réglage.` : "RegTweaker vérifie l'état de chaque réglage."}</p></div>
-    ${tree()}${next}
+    ${newsCard()}${tree()}${next}${repairCard()}
     <div class="duo">${jeuCard()}${bilanCard()}</div>
     <h2 class="section-title">Outils</h2>
     <div class="group">${tools.map(([page, title, value]) => `<button class="row clickable" data-go="${page}"><div class="row-main">
       <div class="row-title">${title}</div></div><div class="row-side"><span class="size">${esc(nb(value))}</span>${icon("i-chevron", "go")}</div></button>`).join("")}</div>`;
+}
+
+function lastActionText() {
+  const last = S.actions.find((a) => !a.undone);
+  return last ? `${last.label.length > 38 ? last.label.slice(0, 36) + "…" : last.label}, ${dayName(last.date).toLowerCase()}` : "Aucune action";
+}
+
+/* une seule fois après une mise à jour */
+function newsCard() {
+  if (!S.news || !S.ready) return "";
+  const points = [
+    ["repair", "Réparer", "trouve les réglages gênants qu'un autre logiciel ou un tutoriel a pu laisser, et remet ceux de Windows."],
+    ["history", "Historique", "annulez une action précise, même des semaines plus tard, sans toucher au reste."],
+    ["choose", "Choisir pour mon PC", `deux questions, puis une liste à relire, avec ${S.tweaks.filter((t) => t.isNew).length} nouveaux réglages.`],
+  ];
+  const hibernate = S.statuses.hibernate === "partial" ? `<li><button class="linkish" data-go="performance" data-open="hibernate">Veille prolongée</button> : la version 4 laissait le fichier
+      hiberfil.sys sur le disque. Remettez ce réglage en marche pour récupérer la place.</li>` : "";
+  return `<section class="news"><div><h2>Nouveau dans RegTweaker ${esc(S.app.version.split(".")[0])}</h2><ul>${points.map(([page, name, text]) =>
+    `<li><button class="linkish" data-go="${page}">${name}</button> : ${esc(nb(text))}</li>`).join("")}${hibernate}</ul></div>
+    <button class="btn small secondary" data-action="news-close">Compris</button></section>`;
+}
+
+function repairCard() {
+  const list = repairList();
+  if (!S.ready || !list.length) return "";
+  const n = list.length;
+  return `<div class="banner warn after">${icon("i-wrench")}<div class="text"><b>${n} réglage${plural(n)} à réparer dans Windows</b>
+      <span>${esc(nb(list.slice(0, 3).map((i) => i.title).join(", ") + (n > 3 ? "…" : ".")))}</span></div>
+    <div class="actions"><button class="btn small primary" data-go="repair">Voir et réparer</button></div></div>`;
 }
 
 function bilanCard() {
@@ -532,6 +655,7 @@ const FILTERS = [
   ["on", "En marche", isOn],
   ["off", "À l'arrêt", (t) => !isOn(t)],
   ["rec", "Recommandés", (t) => t.recommended],
+  ["new", "Nouveaux", (t) => t.isNew],
 ];
 
 function pageCategory(cat) {
@@ -542,7 +666,7 @@ function pageCategory(cat) {
   const advanced = list.filter((t) => t.advanced);
   const open = S.openAdvanced.has(cat.id) || S.filter !== "all";
   let html = `<div class="page-head"><h1>${esc(cat.name)}</h1><p>${esc(nb(cat.subtitle))}</p></div>
-    <div class="filters" role="group" aria-label="Filtrer les réglages">${FILTERS.filter((f) => f[0] !== "rec" || all.some(f[2])).map(([id, label, match]) =>
+    <div class="filters" role="group" aria-label="Filtrer les réglages">${FILTERS.filter((f) => !["rec", "new"].includes(f[0]) || all.some(f[2])).map(([id, label, match]) =>
       `<button class="filter" data-filter="${id}" aria-pressed="${S.filter === id}">${esc(label)}<small>${S.ready ? all.filter(match).length : ""}</small></button>`).join("")}</div>`;
   html += normal.length ? `<div class="group trunk">${normal.map(rowTweak).join("")}</div>` :
     advanced.length ? "" : `<div class="empty">Aucun réglage dans ce cas sur cette page.</div>`;
@@ -563,20 +687,35 @@ function rowTweak(t) {
   const meta = [`<span>${esc(t.restartLabel)}</span>`];
   if (st === "partial") meta.push(`<span class="partial">${icon("i-warning")}Partiellement appliqué</span>`);
   if (st === "denied") meta.push(`<span class="error">${icon("i-lock")}Lecture refusée</span>`);
-  if (S.errors[t.id]) meta.push(`<span class="error">${icon("i-warning")}${esc(S.errors[t.id])}</span>`);
+  if (S.errors[t.id]) {
+    meta.push(`<span class="error">${icon("i-warning")}${esc(S.errors[t.id])}</span>`);
+    if (t.settings) meta.push(`<button class="linkish" data-uri="${esc(t.settings)}">Ouvrir Paramètres</button>`);
+  }
   meta.push(`<button class="linkish" data-details="${t.id}" aria-expanded="${open}">${open ? "Masquer les détails" : "Détails"}</button>`);
-  const n = t.details.length;
-  const details = open ? `<div class="details">${t.note ? `<p class="note">${esc(nb(t.note))}</p>` : ""}
-      <table><caption>${n > 1 ? `Les ${n} valeurs écrites` : "La valeur écrite"} dans le registre</caption><tbody>${t.details.map((d) =>
-        `<tr><td><code>${esc(d.key)}</code></td><td><code>${esc(d.name)}</code></td><td><code>${esc(d.value)}</code></td></tr>`).join("")}</tbody></table></div>` : "";
+  const details = open ? `<div class="details">${t.note ? `<p class="note">${esc(nb(t.note))}</p>` : ""}${detailsTable(S.details[t.id])}
+      ${t.guide ? `<button class="linkish guide-link" data-uri="${esc(t.guide.url)}">${esc(nb(t.guide.title))}${icon("i-ext")}</button>` : ""}</div>` : "";
   const disabled = lock || !S.ready || st === "unknown";
   return `<div class="item ${st}" id="r-${t.id}"><div class="row"><div class="row-main">
-      <div class="row-title">${esc(nb(t.name))}${t.recommended ? `<span class="pill">Recommandé</span>` : ""}</div>
+      <div class="row-title">${esc(nb(t.name))}${t.recommended ? `<span class="pill">Recommandé</span>` : ""}${t.isNew ? `<span class="pill plain">Nouveau</span>` : ""}</div>
       <div class="row-desc">${esc(nb(t.description))}</div>
       <div class="row-meta">${meta.join("")}</div></div>
     <div class="row-side">${lock ? `<span class="lock" title="Droits administrateur requis">${icon("i-lock")}</span>` : ""}
       ${toggle(on, t.name, `data-tweak="${t.id}"`, { busy, disabled, title: lock ? "Droits administrateur requis" : on ? "Désactiver" : "Activer" })}</div></div>
     ${details}</div>`;
+}
+
+/* ce que la valeur est maintenant, ce que le réglage écrit, ce qu'elle était avant RegTweaker */
+function detailsTable(rows) {
+  if (!rows) return `<div class="empty"><span class="spin"></span>Lecture du registre…</div>`;
+  const n = rows.length;
+  return `<table><caption>${n > 1 ? `Les ${n} valeurs` : "La valeur"} du registre</caption>
+    <thead><tr><th>Valeur</th><th>Maintenant</th><th>En marche</th><th>À l'origine</th></tr></thead><tbody>${rows.map((d) =>
+      `<tr><td><code><b>${esc(d.name)}</b><br>${regKey(d.key)}</code></td><td><code>${esc(d.now)}</code></td><td><code>${esc(d.value)}</code></td><td><code>${esc(d.origin)}</code></td></tr>`).join("")}</tbody></table>`;
+}
+
+async function loadDetails(id) {
+  S.details[id] = await api().details(id);
+  render();
 }
 
 /* l'interrupteur du logo */
@@ -598,16 +737,17 @@ function pageStartup() {
     `<p class="hint" style="margin:0 0 12px">${on} application${plural(on)} sur ${S.startup.length} se lance${on > 1 ? "nt" : ""} au démarrage.</p>`;
   html += `<div class="group">${S.startup.map((item) => {
     const busy = S.busy.has("s:" + item.id);
-    const lock = item.admin && !S.admin;
-    const who = [item.publisher, item.scope === "machine" ? "tous les utilisateurs" : ""].filter(Boolean).join(", ");
+    const lock = (item.admin && !S.admin) || item.locked;
+    const who = [item.publisher, item.kind === "task" ? "tâche planifiée" : item.scope === "machine" ? "tous les utilisateurs" : ""].filter(Boolean).join(", ");
+    const pill = item.missing ? `<span class="pill warn">Programme introuvable</span>` : item.locked ? `<span class="pill plain">Imposé par une stratégie</span>` : "";
     return `<div class="row"><div class="avatar" aria-hidden="true">${esc(item.display.trim().charAt(0).toUpperCase())}</div>
-      <div class="row-main"><div class="row-title">${esc(item.display)}</div>
-        <div class="row-desc" title="${esc(item.command)}">${esc(who || "Éditeur inconnu")}</div></div>
+      <div class="row-main"><div class="row-title">${esc(item.display)}${pill}</div>
+        <div class="row-desc" title="${esc(item.command)}">${esc(who ? who.charAt(0).toUpperCase() + who.slice(1) : "Éditeur inconnu")}</div></div>
       <div class="row-side">${lock ? `<span class="lock" title="Droits administrateur requis">${icon("i-lock")}</span>` : ""}
         ${toggle(item.enabled, item.display, `data-startup="${esc(item.id)}"`, { busy, disabled: lock })}</div></div>`;
   }).join("")}</div>`;
   html +=
-    `<p class="hint">C'est le même réglage que l'onglet Démarrage du Gestionnaire des tâches : les deux restent synchronisés.</p>`;
+    `<p class="hint">${esc(nb("C'est le même réglage que l'onglet Démarrage du Gestionnaire des tâches : les deux restent synchronisés. Les tâches planifiées, elles, n'y figurent pas ; celles de Windows ne sont jamais proposées. « Programme introuvable » : le logiciel a été supprimé, son lancement peut être coupé."))}</p>`;
   return html;
 }
 
@@ -638,13 +778,20 @@ function pageCleanup() {
       <div class="row-main"><div class="row-title">${esc(item.name)}</div><div class="row-desc">${esc(nb(item.description))}</div></div>
       <div class="row-side">${side}</div></div>`;
   }).join("")}</div>`;
+  if (S.statuses.hibernate === "partial") html += `<div class="group flat"><div class="row"><div class="row-main"><div class="row-title">Fichier de veille prolongée</div>
+      <div class="row-desc">${esc(nb("La veille prolongée est coupée, mais son fichier hiberfil.sys est resté sur le disque, souvent plusieurs Go. Remettez le réglage en marche : Windows le supprime."))}</div></div>
+      <div class="row-side"><button class="btn small ghost" data-go="performance" data-open="hibernate">Voir le réglage</button></div></div></div>`;
+  if (S.previousWindows) html += `<div class="group flat"><div class="row"><div class="row-main"><div class="row-title">Ancienne installation de Windows</div>
+      <div class="row-desc">${esc(nb("Le dossier Windows.old est encore là, souvent plusieurs dizaines de Go. Il permet de revenir à la version précédente : supprimez-le depuis Windows quand tout va bien."))}</div></div>
+      <div class="row-side"><button class="btn small ghost" data-uri="ms-settings:storagesense">Ouvrir le stockage</button></div></div></div>`;
   const total = selectedCleanSize();
   html +=
     `<div class="clean-bar"><div><b>${total == null ? "…" : formatSize(total)}</b> <span>à libérer</span></div>
     <div style="display:flex;gap:8px"><button class="btn ghost" data-action="rescan" ${S.cleanScanning ? "disabled" : ""}>Analyser à nouveau</button>
     <button class="btn primary" data-action="clean" ${!S.cleanSel.size || S.cleanScanning ? "disabled" : ""}>${icon("i-broom")}Nettoyer</button></div></div>`;
   html +=
-    `<p class="hint">Les fichiers en cours d'utilisation et les fichiers temporaires de moins de 24 heures sont conservés.</p>`;
+    `<p class="hint">Les fichiers en cours d'utilisation et les fichiers temporaires de moins de 24 heures sont conservés.
+      <button class="linkish" data-uri="https://helloptimizer.fr/articles-list/Cache">Quand vider les caches de shaders</button></p>`;
   return html;
 }
 
@@ -677,15 +824,162 @@ function pageBackup() {
   html +=
     `<h2 class="section-title">Annuler</h2><div class="group"><div class="row"><div class="row-main">
       <div class="row-title">Annuler toutes les modifications</div>
-      <div class="row-desc">Rétablit toutes les valeurs d'origine, y compris les applications au démarrage.</div></div>
+      <div class="row-desc">${esc(nb("Rétablit toutes les valeurs d'origine, y compris les applications au démarrage. Les réparations restent : elles s'annulent une par une dans l'Historique."))}</div></div>
     <div class="row-side"><button class="btn danger" data-action="undo-all">${icon("i-undo")}Tout annuler</button></div></div></div>`;
-  const entries = S.history.slice().reverse().slice(0, 150);
-  html += `<div class="section-head"><h2 class="section-title">Historique</h2>
+  return html;
+}
+
+/* ---------------------------------------------------------------- historique : une ligne par action, annulable seule */
+const KINDS = { reglage: "i-toggle", reparation: "i-wrench", demarrage: "i-rocket", alimentation: "i-gauge" };
+const dayName = (iso) => {
+  const date = new Date(iso), today = new Date();
+  const days = Math.round((new Date(today.toDateString()) - new Date(date.toDateString())) / 864e5);
+  return days === 0 ? "Aujourd'hui" : days === 1 ? "Hier" : date.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long",
+    ...(date.getFullYear() === today.getFullYear() ? {} : { year: "numeric" }) }).replace(/^./, (c) => c.toUpperCase());
+};
+
+function rowAction(a) {
+  const open = S.openActions.has(a.id);
+  const state = a.kind !== "reglage" || a.on === null ? "" : a.on ? "Mis en marche" : "Arrêté";
+  const time = new Date(a.date).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+  const values = open ? `<div class="details"><table><thead><tr><th>Valeur</th><th>Avant</th><th>Après</th></tr></thead><tbody>${a.values.map((v) =>
+    `<tr><td><code><b>${esc(v.name)}</b><br>${regKey(v.key)}</code></td><td><code>${esc(v.before)}</code></td><td><code>${esc(v.after)}</code></td></tr>`).join("")}</tbody></table></div>` : "";
+  const meta = [`<span>${time}</span>`, state && `<span>${state}</span>`, a.undone && `<span>Annulé ${dayName(a.undone).toLowerCase()}</span>`,
+    a.values.length && `<button class="linkish" data-action-open="${a.id}" aria-expanded="${open}">${open ? "Masquer les valeurs" : `${a.values.length} valeur${plural(a.values.length)}`}</button>`];
+  return `<div class="item action${a.undone ? " undone" : ""}"><div class="row"><div class="action-mark">${icon(KINDS[a.kind] || "i-info")}</div><div class="row-main"><div class="row-title">${esc(nb(a.label))}</div>
+      <div class="row-meta">${meta.filter(Boolean).join("")}</div></div>
+    <div class="row-side">${a.undone ? "" : `<button class="btn small ghost" data-undo="${a.id}">${icon("i-undo")}Annuler</button>`}</div></div>${values}</div>`;
+}
+
+function pageHistory() {
+  let html = `<div class="page-head"><h1>Historique</h1>
+    <p>${esc(nb("Tout ce que RegTweaker a changé sur ce PC. Annulez une action sans toucher aux autres ; ce que vous avez modifié depuis n'est pas écrasé."))}</p></div>`;
+  if (!S.actions.length) html += `<div class="group"><div class="empty">Aucune action pour le moment.</div></div>`;
+  let day = "";
+  for (const a of S.actions) {
+    const name = dayName(a.date);
+    if (name !== day) html += `${day ? "</div>" : ""}<h2 class="section-title">${esc(name)}</h2><div class="group">`;
+    day = name;
+    html += rowAction(a);
+  }
+  if (day) html += "</div>";
+  const entries = S.log.slice().reverse().slice(0, 150);
+  return html + `<div class="section-head"><h2 class="section-title">Journal de cette session</h2>
       <button class="btn ghost small" data-action="logs">${icon("i-folder")}Fichiers journaux</button></div>
     <div class="group history">${entries.length ? entries.map((e) =>
-      `<div class="row"><time>${esc(e.time)}</time><span class="${esc(e.level)}">${esc(e.text)}</span></div>`).join("")
-      : `<div class="empty">Aucune action pour le moment.</div>`}</div>`;
-  return html;
+      `<div class="row"><time>${esc(e.time)}</time><span class="${esc(e.level)}">${esc(nb(e.text))}</span></div>`).join("") :
+      `<div class="empty">Rien pour le moment.</div>`}</div>`;
+}
+
+/* juste après un réglage : l'annulation à portée de main */
+function undoToast(name, on, action) {
+  const el = toast(`${name} : ${on ? "en marche" : "à l'arrêt"}`, "ok", 6000);
+  const button = document.createElement("button");
+  button.textContent = "Annuler";
+  button.onclick = () => {
+    el.remove();
+    api().undo_action(action);
+  };
+  el.append(button);
+}
+
+async function askUndo(a) {
+  const choice = await modal({
+    icon: "i-undo",
+    title: "Annuler la dernière action ?",
+    body: `<p><b>${esc(nb(a.label))}</b>, ${esc(dayName(a.date).toLowerCase())}.</p><p class="modal-note">Le reste de vos réglages ne change pas.</p>`,
+    actions: [["cancel", "Garder", "ghost"], ["ok", "Annuler cette action", "primary"]]
+  });
+  if (choice === "ok") api().undo_action(a.id);
+}
+
+/* ---------------------------------------------------------------- réparer */
+const repairList = () => ((S.repair && S.repair.items) || []).filter((i) => !S.ignored.has(i.id));
+const WHEN = { explorer: "Après redémarrage de l'Explorateur", session: "Après reconnexion", reboot: "Après redémarrage" };
+
+function rowRepair(i, ignored) {
+  const open = S.openDetails.has("rep:" + i.id);
+  const values = i.values.length ? `<button class="linkish" data-details="rep:${i.id}" aria-expanded="${open}">${open ? "Masquer les détails" : "Détails"}</button>` : "";
+  const button = ignored ? `<button class="btn small ghost" data-repair-show="${i.id}">Signaler à nouveau</button>` :
+    i.fixable ? `<button class="btn small primary" data-repair="${i.id}" ${S.admin ? "" : "disabled"}>Remettre par défaut</button>` :
+    `<button class="btn small ghost" data-action="hosts">Ouvrir le fichier</button>`;
+  return `<div class="item"><div class="row repair-row"><div class="bilan-mark">${icon(ignored ? "i-info" : i.level === "securite" ? "i-shield" : "i-warning")}</div>
+      <div class="row-main"><div class="row-title">${esc(nb(i.title))}</div>
+        <div class="repair-reading">${esc(nb(i.reading.charAt(0).toUpperCase() + i.reading.slice(1)))}</div>
+        <div class="row-desc">${esc(nb(i.why))}${i.detail ? ` ${esc(nb(i.detail))}` : ""}</div>${i.caution ? `<div class="row-desc caution">${esc(nb(i.caution))}</div>` : ""}
+        <div class="row-meta">${i.fixable ? `<span>${WHEN[i.restart] || "Effet immédiat"}</span>` : ""}${values}${ignored ? "" : `<button class="linkish" data-repair-hide="${i.id}">Ne plus signaler</button>`}</div></div>
+      <div class="row-side">${button}</div></div>${open ? `<div class="details"><table><thead><tr><th>Valeur</th><th>Remise à</th></tr></thead><tbody>${i.values.map((v) =>
+        `<tr><td><code><b>${esc(v.name)}</b><br>${regKey(v.key)}</code></td><td><code>${esc(v.value)}</code></td></tr>`).join("")}</tbody></table></div>` : ""}</div>`;
+}
+
+function pageRepair() {
+  const head = `<div class="page-head"><h1>Réparer</h1>
+    <p>${esc(nb("Les réglages qu'un ancien logiciel d'optimisation, un script ou un tutoriel a pu laisser, et qui gênent Windows aujourd'hui. RegTweaker remet la valeur de Windows, et l'action s'annule dans l'Historique."))}</p></div>`;
+  if (!S.repair) return head + `<div class="group"><div class="empty"><span class="spin"></span>Vérification de Windows…</div></div>`;
+  const list = repairList(), hidden = S.repair.items.filter((i) => S.ignored.has(i.id));
+  const fixable = list.filter((i) => i.fixable && !i.caution);
+  const n = list.length;
+  const hero = `<section class="bilan-hero single"><div class="bilan-text"><h2>${n ? `${n} point${plural(n)} à réparer` : "Rien à réparer"}</h2>
+      <p>${esc(nb(n ? (fixable.length === n ? (n === 1 ? "Lisez ce qu'il provoque, puis remettez la valeur de Windows." : "Lisez ce que chacun provoque, puis remettez-les un par un ou tous ensemble.") :
+        n === 1 ? "Lisez d'abord la précaution indiquée." : "Lisez ce que chacun provoque. Ceux qui portent une précaution se remettent un par un.") :
+        `${S.repair.checked} vérifications passées : aucun réglage gênant trouvé sur ce PC.`))}</p>
+      <div class="actions">${fixable.length > 1 ? `<button class="btn primary" data-action="repair-all" ${S.admin ? "" : "disabled"}>Tout remettre par défaut</button>` : ""}
+        <button class="btn secondary" data-action="repair-scan">Vérifier à nouveau</button></div></div></section>`;
+  const managed = S.managed ? `<div class="banner warn">${icon("i-lock")}<div class="text"><b>Ce PC est géré par une organisation</b>
+      <span>${esc(nb("Votre entreprise ou votre école a pu choisir ces réglages. Demandez à son service informatique avant d'en changer un."))}</span></div></div>` : "";
+  const unread = S.repair.unread.length ? `<p class="hint">${esc(nb(`Non vérifié : ${S.repair.unread.join(" ; ")}.`))}</p>` : "";
+  const limited = S.admin ? "" : `<p class="hint">Les options de démarrage de Windows ne se lisent qu'avec les droits administrateur.</p>`;
+  return head + managed + hero + S.repair.levels.map((l) => {
+    const items = list.filter((i) => i.level === l.id);
+    return items.length ? `<h2 class="section-title">${esc(l.name)}</h2><div class="group">${items.map((i) => rowRepair(i, false)).join("")}</div>` : "";
+  }).join("") + (hidden.length ? `<h2 class="section-title">Laissés comme ça</h2><div class="group">${hidden.map((i) => rowRepair(i, true)).join("")}</div>` : "") + unread + limited +
+    `<p class="hint">${esc(nb("Ce n'est pas un nettoyeur de registre : rien n'est supprimé au hasard, seules des valeurs connues pour poser problème sont vérifiées, une par une."))}</p>`;
+}
+
+async function repairAll() {
+  const list = repairList().filter((i) => i.fixable && !i.caution);
+  const reboot = list.filter((i) => i.restart === "reboot").length;
+  const choice = await modal({
+    icon: "i-wrench",
+    title: `Remettre ${list.length} réglages de Windows ?`,
+    body: `<ul>${list.map((i) => `<li>${esc(nb(i.title))}</li>`).join("")}</ul><p class="modal-note">${esc(nb(`Les valeurs actuelles sont notées dans l'Historique.${reboot ? " Un redémarrage sera nécessaire." : ""}`))}</p>`,
+    actions: [["cancel", "Annuler", "ghost"], ["ok", "Remettre par défaut", "primary"]]
+  });
+  if (choice === "ok") api().repair(list.map((i) => i.id));
+}
+
+/* ---------------------------------------------------------------- choisir pour mon PC */
+async function refreshChoice() {
+  S.picked = S.pc ? await api().profile(S.pc, [...S.envies]) : null;
+  render();
+}
+
+function pageChoose() {
+  const head = `<div class="page-head"><h1>Choisir pour mon PC</h1>
+    <p>${esc(nb("Dites à quoi sert ce PC : RegTweaker propose une liste, vous gardez ce que vous voulez. Rien ne change avant le bouton du bas."))}</p></div>`;
+  const pcs = `<h2 class="section-title first">Ce PC, c'est surtout…</h2><div class="pcs" role="radiogroup" aria-label="Type de PC">${S.profils.pcs.map((p) =>
+    `<button class="pc" role="radio" aria-checked="${S.pc === p.id}" data-pc="${p.id}">${icon(p.icon)}<b>${esc(p.name)}</b><span>${esc(nb(p.text))}</span></button>`).join("")}</div>`;
+  const envies = `<h2 class="section-title">Et vous aimeriez aussi…</h2><div class="group">${S.profils.envies.map((e) => {
+    const on = S.envies.has(e.id);
+    return `<button class="row clickable" role="checkbox" aria-checked="${on}" data-envie="${e.id}"><span class="check${on ? " on" : ""}">${icon("i-check")}</span>
+      <span class="row-main row-title">${esc(nb(e.name))}</span></button>`;
+  }).join("")}</div>`;
+  if (!S.picked) return head + pcs + envies + `<p class="hint">Choisissez un type de PC pour voir la liste.</p>`;
+  const all = S.picked.map((id) => S.byId[id]).filter(Boolean);
+  const todo = all.filter((t) => !isOn(t) && !locked(t));
+  const kept = todo.filter((t) => !S.pickedOff.has(t.id));
+  const done = all.filter(isOn).length;
+  const lists = S.cats.filter((c) => todo.some((t) => t.category === c.id)).map((c) => `<h3 class="choice-cat">${esc(c.name)}</h3>
+    <div class="group">${todo.filter((t) => t.category === c.id).map((t) => {
+      const on = !S.pickedOff.has(t.id);
+      return `<button class="row clickable choice" role="checkbox" aria-checked="${on}" data-pick="${t.id}"><span class="check${on ? " on" : ""}">${icon("i-check")}</span>
+        <span class="row-main"><span class="row-title">${esc(nb(t.name))}</span><span class="row-desc">${esc(nb(t.description))}</span></span></button>`;
+    }).join("")}</div>`).join("");
+  const n = kept.length;
+  return head + pcs + envies + `<h2 class="section-title">${todo.length ? `${todo.length} réglage${plural(todo.length)} proposé${plural(todo.length)}` : "Tout est déjà en marche"}</h2>
+    ${done ? `<p class="choice-done">${done} autre${plural(done)} de cette liste ${done > 1 ? "sont" : "est"} déjà en marche.</p>` : ""}${lists}
+    ${todo.length ? `<div class="clean-bar"><div><b>${n}</b> <span>réglage${plural(n)} à activer, tous annulables</span></div>
+      <button class="btn primary" data-action="choose-apply" ${n ? "" : "disabled"}>Activer ${n > 1 ? `ces ${n} réglages` : "ce réglage"}</button></div>` : ""}`;
 }
 
 /* ---------------------------------------------------------------- à propos, mises à jour, soutien */
@@ -756,8 +1050,34 @@ function pageAbout() {
 function onPageClick(ev) {
   const el = ev.target.closest(
     "[data-tweak],[data-startup],[data-clean],[data-go],[data-details],[data-adv],[data-action],[data-fix],[data-uri]," +
-    "[data-overlay],[data-overlay-help],[data-papp],[data-pother],[data-popt],[data-leaf],[data-filter]");
+    "[data-overlay],[data-overlay-help],[data-papp],[data-pother],[data-popt],[data-leaf],[data-filter],[data-undo],[data-action-open]," +
+    "[data-repair],[data-repair-hide],[data-repair-show],[data-pc],[data-envie],[data-pick]");
   if (!el || el.disabled) return;
+  const d = el.dataset;
+  if (d.undo) {
+    el.disabled = true;
+    return api().undo_action(Number(d.undo));
+  }
+  if (d.actionOpen) {
+    const id = Number(d.actionOpen);
+    S.openActions.has(id) ? S.openActions.delete(id) : S.openActions.add(id);
+    return render();
+  }
+  if (d.repair) return api().repair([d.repair]);
+  if (d.repairHide || d.repairShow) return ignoreRepair(d.repairHide || d.repairShow, !!d.repairHide);
+  if (d.pc) {
+    S.pc = d.pc;
+    S.pickedOff.clear();
+    return refreshChoice();
+  }
+  if (d.envie) {
+    S.envies.has(d.envie) ? S.envies.delete(d.envie) : S.envies.add(d.envie);
+    return S.pc ? refreshChoice() : render();
+  }
+  if (d.pick) {
+    S.pickedOff.has(d.pick) ? S.pickedOff.delete(d.pick) : S.pickedOff.add(d.pick);
+    return render();
+  }
   if (el.dataset.papp || el.dataset.pother) {
     const [set, id] = el.dataset.papp ? [S.pApps, el.dataset.papp] : [S.pOthers, el.dataset.pother];
     set.has(id) ? set.delete(id) : set.add(id);
@@ -789,7 +1109,11 @@ function onPageClick(ev) {
   if (el.dataset.go) return go(el.dataset.go);
   if (el.dataset.details) {
     const id = el.dataset.details;
-    S.openDetails.has(id) ? S.openDetails.delete(id) : S.openDetails.add(id);
+    if (S.openDetails.has(id)) S.openDetails.delete(id);
+    else {
+      S.openDetails.add(id);
+      if (S.byId[id]) loadDetails(id);
+    }
     return render();
   }
   if (el.dataset.adv) {
@@ -802,12 +1126,21 @@ function onPageClick(ev) {
     "search-clear": () => search(""),
     "drift-reapply": reapplyDrift,
     "drift-forget": () => api().forget_drift(),
-    "rec-list": showRecommended,
     elevate,
     reboot: askReboot,
     logoff: askLogoff,
-    dismiss: () => { S.dismissed = `${S.pending.reboot}:${S.pending.session}`;
+    dismiss: () => { S.dismissed = pendingKey();
       render(); },
+    explorer: askExplorer,
+    hosts: () => api().open_hosts(),
+    "repair-all": repairAll,
+    "repair-scan": () => { S.repair = null;
+      render();
+      api().scan_repair(); },
+    "choose-apply": () => api().apply_profile(S.picked.filter((id) => !S.pickedOff.has(id))),
+    "news-close": () => { S.news = false;
+      render();
+      api().seen_version(); },
     export: exportBackup,
     "sel-export": exportSelection,
     "sel-import": importSelection,
@@ -872,28 +1205,29 @@ function recommendedList() {
   return `<ul>${recommendedTodo().map((t) => `<li>${esc(nb(t.name))}</li>`).join("")}</ul>`;
 }
 
-async function showRecommended() {
+async function ignoreRepair(id, ignored) {
+  S.ignored = new Set(await api().ignore_repair(id, ignored));
+  refreshBilan();
+  render();
+}
+
+async function askExplorer() {
   const choice = await modal({
-    icon: "i-spark",
-    title: "Réglages recommandés",
-    body: `<p>Ces réglages conviennent à tous les PC, portables compris :</p>${recommendedList()}`,
-    actions: [
-      ["close", "Fermer", "ghost"],
-      ["ok", "Tout activer", "primary"]
-    ]
+    icon: "i-refresh",
+    title: "Relancer l'Explorateur ?",
+    body: `<p>${esc(nb("Le bureau et la barre des tâches disparaissent quelques secondes. Vos applications et vos documents restent ouverts ; les fenêtres de dossiers se ferment."))}</p>`,
+    actions: [["cancel", "Plus tard", "ghost"], ["ok", "Relancer", "primary"]]
   });
-  if (choice === "ok") api().apply_recommended();
+  if (choice === "ok") api().restart_explorer();
 }
 
 async function applyRecommended() {
   const todo = recommendedTodo();
   if (!todo.length) return;
-  const later = todo.filter((t) => t.restart).length;
   const choice = await modal({
     icon: "i-spark",
     title: `Activer ${todo.length} réglage${plural(todo.length)} ?`,
-    body: `${recommendedList()}<p style="margin-top:12px">Les valeurs d'origine sont sauvegardées avant toute modification.
-      ${later ? `${later} réglage${plural(later)} prendr${later > 1 ? "ont" : "a"} effet après reconnexion.` : ""}</p>`,
+    body: `${recommendedList()}<p class="modal-note">Les valeurs d'origine sont sauvegardées, et chaque réglage s'annule seul dans l'Historique.</p>`,
     actions: [
       ["cancel", "Annuler", "ghost"],
       ["ok", "Activer", "primary"]
@@ -965,12 +1299,16 @@ async function toggleRestorePoint() {
 async function runCleanup() {
   const ids = [...S.cleanSel];
   if (!ids.length) return;
-  if (ids.includes("recycle_bin")) {
+  const notes = [];
+  if (ids.includes("recycle_bin")) notes.push("Les fichiers de la corbeille seront supprimés définitivement.");
+  if (ids.includes("shader_cache")) notes.push("Fermez vos jeux : leurs caches de shaders seront recréés, et leurs premiers lancements peuvent saccader.");
+  if (ids.includes("crash_dumps")) notes.push("Les fichiers de plantage ne pourront plus servir à chercher la cause d'un écran bleu.");
+  if (notes.length) {
     const choice = await modal({
       icon: "i-warning",
       color: "var(--apricot)",
-      title: "Vider la corbeille ?",
-      body: "<p>Les fichiers de la corbeille seront supprimés définitivement.</p>",
+      title: "Nettoyer ces fichiers ?",
+      body: notes.map((n) => `<p>${esc(nb(n))}</p>`).join(""),
       actions: [
         ["cancel", "Annuler", "ghost"],
         ["ok", "Nettoyer", "primary"]
@@ -1079,16 +1417,24 @@ function onResult(e) {
   if (e.action === "recommended") {
     if (e.ok) toast(`${e.ok} réglage${plural(e.ok)} activé${plural(e.ok)}.`);
     if (e.failed) toast(
-      `${e.failed} réglage${plural(e.failed)} n'${e.failed > 1 ? "ont" : "a"} pas pu être activé${plural(e.failed)} : voir Sauvegarde › Historique.`,
+      `${e.failed} réglage${plural(e.failed)} n'${e.failed > 1 ? "ont" : "a"} pas pu être activé${plural(e.failed)} : voir Historique.`,
       "error");
   } else if (e.action === "import") {
     if (e.ok) toast(`${e.ok} réglage${plural(e.ok)} importé${plural(e.ok)} et activé${plural(e.ok)}.`);
     if (e.failed) toast(
-      `${e.failed} réglage${plural(e.failed)} n'${e.failed > 1 ? "ont" : "a"} pas pu être activé${plural(e.failed)} : voir Sauvegarde › Historique.`,
+      `${e.failed} réglage${plural(e.failed)} n'${e.failed > 1 ? "ont" : "a"} pas pu être activé${plural(e.failed)} : voir Historique.`,
       "error");
+  } else if (e.action === "profile") {
+    if (e.ok) toast(`${e.ok} réglage${plural(e.ok)} activé${plural(e.ok)}. Chacun s'annule dans l'Historique.`);
+    if (e.failed) toast(`${e.failed} réglage${plural(e.failed)} : échec, voir Historique.`, "error");
+  } else if (e.action === "repair") {
+    if (e.ok) toast(`${e.ok} réglage${plural(e.ok)} de Windows rétabli${plural(e.ok)}.`);
+    if (e.failed) toast(`${e.failed} point${plural(e.failed)} : Windows a refusé, voir Historique.`, "error");
+  } else if (e.action === "explorer") {
+    e.ok ? toast("Explorateur relancé.") : toast("L'Explorateur n'a pas pu être relancé : reconnectez-vous ou redémarrez le PC.", "error");
   } else if (e.action === "reapply") {
     if (e.ok) toast(`${e.ok} réglage${plural(e.ok)} remis en marche.`);
-    if (e.failed) toast(`${e.failed} réglage${plural(e.failed)} : échec, voir Sauvegarde › Historique.`, "error");
+    if (e.failed) toast(`${e.failed} réglage${plural(e.failed)} : échec, voir Historique.`, "error");
   } else if (e.action === "undo_all") {
     toast(`Modifications annulées : ${e.ok} valeur${plural(e.ok)} rétablie${plural(e.ok)}.`);
     if (e.failed) toast(
@@ -1151,14 +1497,15 @@ function modal({ icon: ic = "i-info", color, title, body, actions }) {
   });
 }
 
-function toast(text, kind = "ok") {
+function toast(text, kind = "ok", delay = kind === "error" ? 6500 : 4000) {
   const el = document.createElement("div");
   el.className = "toast";
   el.style.setProperty("--c", kind === "error" ? "var(--red)" : kind === "info" ? "var(--violet-text)" : "var(--green)");
   el.innerHTML = `${icon(kind === "error" ? "i-warning" : "i-check")}<div>${esc(nb(text))}</div>`;
   $("#toasts").appendChild(el);
   setTimeout(() => { el.classList.add("out");
-    setTimeout(() => el.remove(), 320); }, kind === "error" ? 6500 : 4000);
+    setTimeout(() => el.remove(), 320); }, delay);
+  return el;
 }
 
 /* ================================================================ priorité au jeu

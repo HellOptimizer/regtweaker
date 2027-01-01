@@ -36,7 +36,8 @@ def read_selection(path: str, known_ids) -> tuple[list[str], list[str]]:
         raise ValueError("Ce fichier n'est pas un export de RegTweaker (contenu JSON invalide).") from None
     if not isinstance(data, dict) or data.get("format") != FORMAT:
         raise ValueError("Ce fichier n'est pas un export de réglages RegTweaker.")
-    if int(data.get("version") or 0) > FORMAT_VERSION:
+    version = data.get("version")
+    if isinstance(version, (int, float)) and version > FORMAT_VERSION:
         raise ValueError("Ce fichier vient d'une version plus récente de RegTweaker : mettez l'application à jour.")
     ids = data.get("reglages")
     if not isinstance(ids, list):
@@ -57,7 +58,7 @@ MARKS = {"warn": "à améliorer", "ok": "bon réglage", "info": "information"}
 
 
 def report(app: str, windows: str, build: int, admin: bool, catalog, statuses: dict, categories,
-           bilan_items, startup_on) -> str:
+           bilan_items, startup_on, leftovers=None) -> str:
     """Rapport en texte brut, prêt à coller sur Discord, dans un e-mail ou sur un forum."""
     names = {c["id"]: c["name"] for c in categories}
     now = datetime.now()
@@ -79,6 +80,9 @@ def report(app: str, windows: str, build: int, admin: bool, catalog, statuses: d
     lines.append(f"Réglages en marche : {len(on)} sur {len(catalog)}")
     for t in on:
         lines.append(f"  - {t.name} ({names.get(t.category, t.category)})")
+    if leftovers is not None:
+        lines += ["", f"Réglages à réparer : {len(leftovers) or 'aucun'}"]
+        lines += [f"  - {i['title']} : {i['reading']}" for i in leftovers]
     if startup_on is not None:
         lines += ["", f"Applications lancées au démarrage : {startup_on}"]
     lines += ["", "Rapport créé par RegTweaker (helloptimizer.fr). Il ne contient ni nom d'utilisateur ni nom de PC."]

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Nettoyage de disque : les mêmes catégories que le nettoyage intégré à Windows, rien de plus.
+"""Nettoyage de disque : les catégories du nettoyage intégré à Windows, les caches de shaders et les restes de pilotes.
 
 Garde-fous : aucun lien ni jonction n'est suivi, rien n'est supprimé hors des dossiers prévus,
 les fichiers temporaires récents (moins de 24 h) sont conservés, un fichier verrouillé est ignoré.
@@ -13,6 +13,9 @@ import subprocess
 import sys
 import time
 from ctypes import wintypes
+
+from .externe import tool
+from .startup import user_folder
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 DAY = 86400
@@ -47,6 +50,30 @@ ITEMS = [
         "admin": True,
     },
     {
+        "id": "shader_cache",
+        "name": "Caches de shaders (DirectX, NVIDIA, AMD, Intel)",
+        "description": "À vider si un jeu affiche mal ses images ou saccade depuis une mise à jour. Fermez vos jeux avant : ils "
+        "recréent ces fichiers, et leurs premiers lancements peuvent saccader.",
+        "default": False,
+        "admin": False,
+        "guide": "Cache",
+    },
+    {
+        "id": "driver_installers",
+        "name": "Anciens installateurs de pilotes",
+        "description": "Fichiers que NVIDIA et AMD décompressent à la racine du disque pour installer un pilote (plus de 7 jours).",
+        "default": False,
+        "admin": True,
+    },
+    {
+        "id": "crash_dumps",
+        "name": "Fichiers de plantage",
+        "description": "Copies de la mémoire gardées après un plantage. Gardez-les si vous cherchez la cause d'un écran bleu ou "
+        "d'un jeu qui se ferme.",
+        "default": False,
+        "admin": True,
+    },
+    {
         "id": "recycle_bin",
         "name": "Corbeille",
         "description": "Supprime définitivement les fichiers de la corbeille.",
@@ -60,13 +87,32 @@ def _env(name, default=""):
     return os.environ.get(name) or default
 
 
+def _shader_roots() -> list:
+    local = user_folder("LOCALAPPDATA")
+    if not local:
+        return []
+    low = os.path.join(os.path.dirname(local), "LocalLow")
+    return ([os.path.join(local, "D3DSCache")]
+            + [os.path.join(low, r"NVIDIA\PerDriverVersion", d) for d in ("DXCache", "GLCache")]
+            + [os.path.join(local, "NVIDIA", d) for d in ("DXCache", "GLCache")]
+            + [os.path.join(local, "AMD", d) for d in ("DxCache", "DxcCache", "Dx9Cache", "VkCache", "GLCache")]
+            + [os.path.join(base, r"Intel\ShaderCache") for base in (local, low)])
+
+
 def _roots(item_id):
-    """[(dossier, âge minimal en secondes, contrôle de sécurité du chemin)]."""
+    """[(dossier, âge minimal en secondes)]."""
     windir = _env("SystemRoot", r"C:\Windows")
     programdata = _env("ProgramData", r"C:\ProgramData")
-    local = _env("LOCALAPPDATA")
+    local = user_folder("LOCALAPPDATA")
+    drive = _env("SystemDrive", "C:") + os.sep
+    if item_id == "shader_cache":
+        return [(r, 0) for r in _shader_roots()]
+    if item_id == "driver_installers":
+        return [(os.path.join(drive, "NVIDIA", "DisplayDriver"), 7 * DAY), (os.path.join(drive, "AMD"), 7 * DAY)]
+    if item_id == "crash_dumps":
+        return [(os.path.join(local, "CrashDumps"), 0), (os.path.join(windir, "LiveKernelReports"), 0)]
     if item_id == "user_temp":
-        return [(_env("TEMP") or os.path.join(local, "Temp"), DAY)]
+        return [(user_folder("TEMP") or os.path.join(local, "Temp"), DAY)]
     if item_id == "windows_temp":
         return [(os.path.join(windir, "Temp"), DAY)]
     if item_id == "error_reports":
@@ -93,11 +139,14 @@ def _safe_root(path: str) -> bool:
         return False
     norm = os.path.normcase(os.path.abspath(path))
     drive_root = os.path.splitdrive(norm)[0] + os.sep
+    if norm in (os.path.normcase(os.path.join(drive_root, "NVIDIA", "DisplayDriver")), os.path.normcase(os.path.join(drive_root, "AMD"))):
+        return not os.lstat(path).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT  # un lien peut mener n'importe où
     if norm == os.path.normcase(drive_root) or len(norm) < 10:
         return False
     tail = os.path.basename(norm.rstrip(os.sep))
     return (
-        tail in ("temp", "tmp")
+        tail in ("temp", "tmp", "crashdumps", "livekernelreports")
+        or norm in {os.path.normcase(r) for r in _shader_roots()}  # ces dossiers précis, jamais un autre du même nom
         or os.sep + "wer" + os.sep in norm
         or norm.endswith(os.path.normcase(r"DeliveryOptimization\Cache"))
     )
@@ -154,12 +203,28 @@ def _recycle_bin_size():
     return int(info.i64Size)
 
 
+def _single_files(item_id) -> list:
+    """Fichiers isolés à supprimer en plus des dossiers : la copie complète de la mémoire après un écran bleu."""
+    path = os.path.join(_env("SystemRoot", r"C:\Windows"), "MEMORY.DMP")
+    return [path] if item_id == "crash_dumps" and os.path.isfile(path) else []
+
+
+def previous_windows() -> bool:
+    """Une ancienne installation de Windows est encore sur le disque (dossier Windows.old)."""
+    return os.path.isdir(os.path.join(_env("SystemDrive", "C:") + os.sep, "Windows.old"))
+
+
 # ---------------------------------------------------------------- API
 def scan(item_id, time_budget=8.0):
     """Taille récupérable en octets, ou None si inaccessible."""
     if item_id == "recycle_bin":
         return _recycle_bin_size()
     total, reachable = 0, False
+    for path in _single_files(item_id):
+        try:
+            total, reachable = total + os.path.getsize(path), True
+        except OSError:
+            pass
     deadline = time.time() + time_budget
     for root, min_age in _roots(item_id):
         if not _safe_root(root):
@@ -183,7 +248,7 @@ def clean(item_id):
         before = scan(item_id) or 0
         subprocess.run(
             [
-                "powershell.exe",
+                tool("powershell"),
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
@@ -204,6 +269,13 @@ def clean(item_id):
 def _delete_files(item_id):
     freed = skipped = 0
     now = time.time()
+    for path in _single_files(item_id):
+        try:
+            size = os.path.getsize(path)
+            os.remove(path)
+            freed += size
+        except OSError:
+            skipped += 1
     for root, min_age in _roots(item_id):
         if not _safe_root(root):
             continue
